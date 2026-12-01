@@ -28,6 +28,7 @@ from apps.core.utils import (
 )
 from apps.core.views import (
     RESERVED_HANDLES,
+    HandleValidationError,
     claim_handle,
     did_to_npub,
     did_to_pubkey,
@@ -40,81 +41,85 @@ def post_json(client, url, payload):
 
 
 class DeckHandleClaimTests(TestCase):
-    def _claim(self, user, handle):
+    def test_api_deck_handle_delegates_handle_mutation_to_iyou_link(self):
+        user = User.objects.create_user(username="did:key:z6Mkdelegate1")
         self.client.force_login(user)
-        return post_json(self.client, reverse("api_deck_handle"), {"handle": handle})
+        for candidate in ("alice", "@dcbyers13[1]", "my_name_2"):
+            response = post_json(self.client, reverse("api_deck_handle"), {"handle": candidate})
+            self.assertEqual(response.status_code, 410, candidate)
+            self.assertEqual(
+                response.json(),
+                {
+                    "error": "delegated_to_iyou_link",
+                    "registrar_url": "https://link.iyou.me/manager",
+                },
+            )
+        self.assertFalse(UserLinkDeck.objects.filter(user=user).exists())
 
     def test_first_claim_gets_discriminator_zero(self):
         user = User.objects.create_user(username="did:key:z6Mkalice1")
-        response = self._claim(user, "alice")
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["handle"], "alice")
-        self.assertEqual(data["discriminator"], 0)
-        self.assertEqual(data["display_handle"], "@alice")
-        self.assertEqual(data["canonical_url"], "/@alice")
+        deck = claim_handle(user, "alice")
+        self.assertEqual(deck.handle, "alice")
+        self.assertEqual(deck.discriminator, 0)
+        self.assertEqual(deck.display_handle, "@alice")
+        self.assertEqual(deck.canonical_path, "/@alice")
 
     def test_second_claim_increments_discriminator(self):
         first = User.objects.create_user(username="did:key:z6Mkalice1")
         second = User.objects.create_user(username="did:key:z6Mkalice2")
-        self._claim(first, "alice")
-        response = self._claim(second, "alice")
-        data = response.json()
-        self.assertEqual(data["discriminator"], 1)
-        self.assertEqual(data["display_handle"], "@alice[1]")
-        self.assertEqual(data["canonical_url"], "/@alice[1]")
+        claim_handle(first, "alice")
+        deck = claim_handle(second, "alice")
+        self.assertEqual(deck.discriminator, 1)
+        self.assertEqual(deck.display_handle, "@alice[1]")
+        self.assertEqual(deck.canonical_path, "/@alice[1]")
 
     def test_third_claim_increments_discriminator(self):
         u1 = User.objects.create_user(username="did:key:z6Mkalice1")
         u2 = User.objects.create_user(username="did:key:z6Mkalice2")
         u3 = User.objects.create_user(username="did:key:z6Mkalice3")
-        self._claim(u1, "alice")
-        self._claim(u2, "alice")
-        response = self._claim(u3, "alice")
-        data = response.json()
-        self.assertEqual(data["discriminator"], 2)
-        self.assertEqual(data["display_handle"], "@alice[2]")
+        claim_handle(u1, "alice")
+        claim_handle(u2, "alice")
+        deck = claim_handle(u3, "alice")
+        self.assertEqual(deck.discriminator, 2)
+        self.assertEqual(deck.display_handle, "@alice[2]")
 
     def test_reserved_handle_rejected(self):
         user = User.objects.create_user(username="did:key:z6Mkreserv")
         for reserved in RESERVED_HANDLES:
-            response = self._claim(user, reserved)
-            self.assertEqual(response.status_code, 400, reserved)
-            self.assertIn("reserved", response.json()["error"])
+            with self.assertRaises(HandleValidationError) as ctx:
+                claim_handle(user, reserved)
+            self.assertIn("reserved", str(ctx.exception))
         self.assertFalse(UserLinkDeck.objects.filter(user=user).exists())
 
     def test_at_prefix_stripped_and_normalized(self):
         user = User.objects.create_user(username="did:key:z6Mknormie")
-        response = self._claim(user, "@Alice")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["handle"], "alice")
+        deck = claim_handle(user, "@Alice")
+        self.assertEqual(deck.handle, "alice")
 
     def test_invalid_format_rejected(self):
         user = User.objects.create_user(username="did:key:z6Mkinvalid")
         for bad in ["ab", "x" * 33, "Bad Handle", "has space", "no!chars"]:
-            response = self._claim(user, bad)
-            self.assertEqual(response.status_code, 400, bad)
+            with self.assertRaises(HandleValidationError):
+                claim_handle(user, bad)
         self.assertFalse(UserLinkDeck.objects.filter(user=user).exists())
 
     def test_idempotent_reclaim_keeps_discriminator(self):
         user = User.objects.create_user(username="did:key:z6Mkidem1")
-        first = self._claim(user, "alice")
-        second = self._claim(user, "alice")
-        self.assertEqual(first.json()["discriminator"], 0)
-        self.assertEqual(second.json()["discriminator"], 0)
+        first = claim_handle(user, "alice")
+        second = claim_handle(user, "alice")
+        self.assertEqual(first.discriminator, 0)
+        self.assertEqual(second.discriminator, 0)
         self.assertEqual(UserLinkDeck.objects.count(), 1)
 
     def test_rename_then_old_handle_reclaimable(self):
         u1 = User.objects.create_user(username="did:key:z6Mkrename1")
         u2 = User.objects.create_user(username="did:key:z6Mkrename2")
         u3 = User.objects.create_user(username="did:key:z6Mkrename3")
-        self._claim(u1, "delta")
-        self._claim(u2, "delta")
-        response = self._claim(u1, "omega")
-        self.assertEqual(response.status_code, 200)
-        response = self._claim(u3, "delta")
-        self.assertEqual(response.json()["discriminator"], 2)
+        claim_handle(u1, "delta")
+        claim_handle(u2, "delta")
+        claim_handle(u1, "omega")
+        deck = claim_handle(u3, "delta")
+        self.assertEqual(deck.discriminator, 2)
 
     def test_headline_update_via_handle_endpoint(self):
         user = User.objects.create_user(username="did:key:z6Mkheadline1")

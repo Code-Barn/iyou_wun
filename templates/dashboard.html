@@ -79,13 +79,13 @@
       </section>
       {% endif %}
 
-      <!-- Network Handle & NIP-05 Anchor (primary Profile & Identity section) -->
+      <!-- Network Handle & NIP-05 Anchor (primary Profile & Identity section; claiming delegated to iyou_link per RFC-006 v1.2.0) -->
       <section id="profile-handle-card" class="mb-4 rounded-xl border border-violet-200 dark:border-violet-800 bg-violet-50/40 dark:bg-violet-950/20 p-4 space-y-3">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <div>
             <h3 class="text-sm font-bold text-slate-900 dark:text-slate-100">🔗 Network Handle &amp; NIP-05 Anchor</h3>
             <p class="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-              Claiming reserves <code>/@{{ deck.handle|default:'handle' }}</code>, sets your Layer 1 identity label, and activates <code>&lt;handle&gt;@iyou.me</code> Nostr verification.
+              Global handles and <code>@iyou.me</code> NIP-05 addresses are registered on <code>iyou_link</code> and synced across satellites via <code>iyou_home</code>.
             </p>
           </div>
           <span id="profileHandleBadge" class="px-2 py-0.5 rounded-lg text-xs font-mono font-bold bg-violet-600 text-white {% if not deck.handle %}hidden{% endif %}">@{{ deck.handle|default:'' }}</span>
@@ -98,13 +98,19 @@
             <span class="text-slate-400">Canonical:&nbsp;</span><a id="profileHandleUrl" href="/@{{ deck.handle|default:'' }}" class="text-violet-600 dark:text-violet-400 hover:underline">/@{{ deck.handle|default:'' }}</a>
           </div>
         </div>
-        <form onsubmit="return submitProfileHandle(event)" class="flex items-center gap-2">
-          <span class="text-sm font-mono text-slate-400">@</span>
-          <input id="profileHandleInput" type="text" maxlength="32" value="{{ deck.handle|default:'' }}" placeholder="yourname"
-                 class="flex-1 min-w-0 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-500" />
-          <button type="submit" id="profileHandleSubmit"
-                  class="px-3 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-mono font-semibold transition">{% if deck.handle %}Update Handle{% else %}Claim @handle{% endif %}</button>
-        </form>
+        <div class="flex flex-wrap items-center gap-2">
+          <a id="profileHandleManageLink"
+             href="https://link.iyou.me/manager{% if deck and deck.handle %}?handle={{ deck.handle|urlencode }}{% endif %}"
+             target="_blank" rel="noopener noreferrer"
+             class="inline-flex items-center gap-1.5 px-3.5 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-mono font-semibold transition">
+            <span>Claim / Manage @handle on iyou_link</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+          <button type="button" onclick="switchTab('deck')"
+                  class="inline-flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-mono font-medium transition">
+            Open Link Deck Tab
+          </button>
+        </div>
         <p id="profileHandleStatus" class="text-[11px] font-mono text-slate-400 hidden"></p>
       </section>
 
@@ -175,7 +181,8 @@
         {% include "includes/_deck_manager.html" %}
       </div>
       <div class="w-full bg-white dark:bg-slate-900 rounded-xl overflow-hidden shadow-sm border border-slate-200 dark:border-slate-800">
-        <iframe src="https://link.iyou.me/manager{% if deck and deck.handle %}?handle={{ deck.handle|urlencode }}{% endif %}"
+        <iframe id="link-deck-manager-iframe"
+                src="https://link.iyou.me/manager{% if deck and deck.handle %}?handle={{ deck.handle|urlencode }}{% endif %}"
                 class="w-full h-[850px] border-0"
                 title="Sovereign Link Deck Manager">
         </iframe>
@@ -637,7 +644,7 @@
             {% firstof deck.display_name profile.display_name profile.name "Anonymous" %}
           </h3>
           <div class="flex items-center gap-1.5 mt-0.5">
-            <span class="text-[11px] font-mono text-slate-400">@{{ deck.handle|default:"user" }}</span>
+            <span id="previewHandle" class="text-[11px] font-mono text-slate-400">@{{ deck.handle|default:"user" }}</span>
             {% if deck and deck.nip05 %}<span class="text-[10px] px-1.5 py-0.5 bg-emerald-500/10 text-emerald-500 rounded border border-emerald-500/20 font-bold">NIP-05 ACTIVE</span>{% endif %}
           </div>
           <p id="previewBio" class="text-xs text-slate-600 dark:text-slate-300 mt-2 line-clamp-3 leading-relaxed">
@@ -660,82 +667,114 @@
   var pendingEvent = null;
   var isProcessing = false;
 
-  function submitProfileHandle(event) {
-    if (event && event.preventDefault) event.preventDefault();
-    var input = document.getElementById("profileHandleInput");
-    var raw = input ? input.value.trim() : "";
-    if (!raw) {
-      showToast("Enter a handle first.", true);
-      return false;
-    }
-    var btn = document.getElementById("profileHandleSubmit");
-    var originalLabel = btn ? (btn.dataset.originalLabel || btn.textContent) : "";
-    if (btn) {
-      btn.dataset.originalLabel = originalLabel;
-      btn.disabled = true;
-      btn.textContent = "Saving...";
-    }
-    var statusEl = document.getElementById("profileHandleStatus");
-    if (statusEl) statusEl.classList.add("hidden");
-    var csrfInput = document.querySelector("[name=csrfmiddlewaretoken]");
-    fetch("/api/deck/handle", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRFToken": csrfInput ? csrfInput.value : ""
-      },
-      credentials: "same-origin",
-      body: JSON.stringify({ handle: raw })
-    })
-      .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
-      .then(function (result) {
-        var data = result.data || {};
-        if (!result.ok || !data.ok) throw new Error(data.error || "Could not reserve handle");
-        var handle = data.handle || raw.replace(/^@/, "").toLowerCase();
-        var badge = document.getElementById("profileHandleBadge");
-        if (badge) {
-          badge.textContent = "@" + handle;
-          badge.classList.remove("hidden");
-        }
-        var details = document.getElementById("profileHandleDetails");
-        if (details) details.classList.remove("hidden");
-        var nip05 = document.getElementById("profileHandleNip05");
-        if (nip05) nip05.textContent = data.nip05 || (handle + "@iyou.me");
-        var url = document.getElementById("profileHandleUrl");
-        if (url) {
-          url.textContent = "/@" + handle;
-          url.href = "/@" + handle;
-        }
-        var personaLabel = document.getElementById("active-persona-display-name");
-        if (personaLabel) personaLabel.textContent = "@" + handle;
-        userHandle = handle;
-        if (window.bridgeClient && typeof window.bridgeClient.setProfileMetadata === "function") {
-          window.bridgeClient.setProfileMetadata({ handle: handle });
-        }
-        if (window.showToast) window.showToast("@" + handle + " reserved — NIP-05 active", "success");
-      })
-      .catch(function (err) {
-        if (statusEl) {
-          statusEl.textContent = err.message || "Could not reserve handle";
-          statusEl.classList.remove("hidden");
-        }
-        if (window.showToast) window.showToast(err.message || "Could not reserve handle", "error");
-      })
-      .finally(function () {
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = originalLabel;
-        }
-      });
-    return false;
+  // RFC-006 v1.2.0: Canonical handle normalization, reactive meshProfileSync
+  // hydration, and non-blocking iyou_link by-did fallback when :9001 is offline.
+  var CANONICAL_HANDLE_RE = /^[a-z0-9_-]{3,32}(\[[1-9][0-9]*\])?$/;
+  function normalizeCanonicalHandle(raw) {
+    if (!raw) return "";
+    var clean = String(raw).trim().replace(/^@/, "").toLowerCase();
+    if (!clean || clean.length > 48 || !CANONICAL_HANDLE_RE.test(clean)) return "";
+    return clean;
   }
-  window.submitProfileHandle = submitProfileHandle;
+
+  var lastSyncedHandle = normalizeCanonicalHandle(userHandle);
+  var byDidFallbackFetchedFor = "";
+
+  function hydrateDashboardHandle(p) {
+    if (!p || !p.handle) return;
+    var handle = normalizeCanonicalHandle(p.handle);
+    if (!handle) return;
+    var nip05 = (p.nip05 && String(p.nip05).trim()) || (handle.replace(/[\[\]]+/g, "_").replace(/_+$/, "") + "@iyou.me");
+
+    var deckHandleEl = document.getElementById("dashboard-deck-handle");
+    if (deckHandleEl) deckHandleEl.textContent = "@" + handle;
+
+    var badgeEl = document.getElementById("profileHandleBadge");
+    if (badgeEl) {
+      badgeEl.textContent = "@" + handle;
+      badgeEl.classList.remove("hidden");
+    }
+
+    var detailsEl = document.getElementById("profileHandleDetails");
+    if (detailsEl) detailsEl.classList.remove("hidden");
+
+    var nip05El = document.getElementById("profileHandleNip05");
+    if (nip05El) nip05El.textContent = nip05;
+
+    var urlEl = document.getElementById("profileHandleUrl");
+    if (urlEl) {
+      urlEl.textContent = "/@" + handle;
+      urlEl.href = "/@" + handle;
+    }
+
+    var manageLinkEl = document.getElementById("profileHandleManageLink");
+    if (manageLinkEl) {
+      manageLinkEl.href = "https://link.iyou.me/manager?handle=" + encodeURIComponent(handle);
+    }
+
+    var deckNip05El = document.getElementById("deckNip05Display");
+    if (deckNip05El) deckNip05El.textContent = nip05;
+
+    var previewHandleEl = document.getElementById("previewHandle");
+    if (previewHandleEl) previewHandleEl.textContent = "@" + handle;
+
+    var handleChanged = (handle !== lastSyncedHandle);
+    userHandle = handle;
+    lastSyncedHandle = handle;
+    if (typeof updatePreview === "function") updatePreview();
+
+    var iframeEl = document.getElementById("link-deck-manager-iframe");
+    if (iframeEl && handleChanged) {
+      var nextSrc = "https://link.iyou.me/manager?handle=" + encodeURIComponent(handle);
+      if (iframeEl.getAttribute("src") !== nextSrc && iframeEl.src !== nextSrc) {
+        iframeEl.src = nextSrc;
+      }
+    }
+  }
+
+  function isLevel0AnchorProfile(p) {
+    return Boolean(p && (p.level === 0 || p.derivation_index === 0 || p.is_system_reserved));
+  }
+
+  function fetchByDidHandleFallback(explicitDid) {
+    if (isLevel0AnchorProfile(window.activeProfile)) return;
+    if (window.activeProfile && normalizeCanonicalHandle(window.activeProfile.handle)) return;
+    var currentDid = explicitDid || (window.activeProfile && window.activeProfile.did) || window.CURRENT_SESSION_DID || window.USER_DID || "{{ user_did|default:''|escapejs }}";
+    if (!currentDid || byDidFallbackFetchedFor === currentDid) return;
+    byDidFallbackFetchedFor = currentDid;
+    fetch("https://link.iyou.me/api/deck/by-did/" + encodeURIComponent(currentDid) + "/", {
+      method: "GET",
+      headers: { "Accept": "application/json" }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (data && data.handle && !(window.activeProfile && normalizeCanonicalHandle(window.activeProfile.handle))) {
+          hydrateDashboardHandle(data);
+        }
+      })
+      .catch(function () { /* non-blocking offline fallback */ });
+  }
+
+  window.addEventListener("meshProfileSync", function (e) {
+    var p = (e && e.detail) || window.activeProfile;
+    if (!p) return;
+    if (p.handle) {
+      hydrateDashboardHandle(p);
+    } else if (p.did && !isLevel0AnchorProfile(p)) {
+      fetchByDidHandleFallback(p.did);
+    }
+  });
+
+  if (window.activeProfile && window.activeProfile.handle) {
+    hydrateDashboardHandle(window.activeProfile);
+  } else {
+    fetchByDidHandleFallback();
+  }
 
   window.addEventListener("persona:session-reanchored", function (e) {
     var detail = e.detail || {};
     if (detail.handle) {
-      var deckEl = document.getElementById("dashboard-deck-handle");
-      if (deckEl) deckEl.textContent = "@" + String(detail.handle).replace(/^@/, "");
+      hydrateDashboardHandle(detail);
     }
     if (detail.did) {
       var didEl = document.getElementById("dashboard-user-did");
@@ -791,7 +830,11 @@
   function handleTauriMessage(eventOrData, signedEvent) {
     try {
       var message = (typeof eventOrData === "string") ? JSON.parse(eventOrData) : eventOrData;
-      if (message && message.type === "profile_sync") { window.activeProfile = message.profile; return; }
+      if (message && message.type === "profile_sync") {
+        window.activeProfile = message.profile;
+        if (message.profile) hydrateDashboardHandle(message.profile);
+        return;
+      }
       
       var signed = signedEvent || (message && message.event) || (message && message.sig ? message : null);
       if (signed && (pendingEvent || signed.id)) {

@@ -3085,6 +3085,81 @@ class NIP05EndpointTests(TestCase):
         self.assertIn(secp256k1_hex, data["relays"])
         self.assertEqual(data["relays"][secp256k1_hex], self.NIP05_RELAYS)
 
+    def test_nip05_resolves_underscore_handle_my_name_2(self):
+        pk_direct = "1111111111111111111111111111111111111111111111111111111111111111"
+        pk_disc = "2222222222222222222222222222222222222222222222222222222222222222"
+        u_direct = User.objects.create_user(username="did:key:z6Mkmyname2direct")
+        UserLinkDeck.objects.create(
+            user=u_direct,
+            handle="my_name_2",
+            discriminator=0,
+            nostr_pubkey=pk_direct,
+            is_public=True,
+        )
+        # Also test underscore handle with discriminator and blank nip05 (fallback path)
+        u_disc = User.objects.create_user(username="did:key:z6Mkothername3")
+        disc_deck = UserLinkDeck.objects.create(
+            user=u_disc,
+            handle="other_name",
+            discriminator=3,
+            nostr_pubkey=pk_disc,
+            is_public=True,
+        )
+        UserLinkDeck.objects.filter(pk=disc_deck.pk).update(nip05="")
+
+        res_direct = self.client.get("/.well-known/nostr.json?name=my_name_2")
+        self.assertEqual(res_direct.status_code, 200)
+        self.assertEqual(res_direct.json()["names"]["my_name_2"], pk_direct)
+
+        res_disc = self.client.get("/.well-known/nostr.json?name=other_name_3")
+        self.assertEqual(res_disc.status_code, 200)
+        self.assertEqual(res_disc.json()["names"]["other_name_3"], pk_disc)
+
+        # Unknown multi-underscore query must not raise ValueError
+        res_unknown = self.client.get("/.well-known/nostr.json?name=foo_bar_baz")
+        self.assertEqual(res_unknown.status_code, 200)
+        self.assertEqual(res_unknown.json()["names"], {})
+
+    def test_nip05_resolves_bracket_handle_dcbyers13_1_and_enumerates_dns_safe(self):
+        pk_bracket = "3333333333333333333333333333333333333333333333333333333333333333"
+        pk_fallback = "4444444444444444444444444444444444444444444444444444444444444444"
+        u1 = User.objects.create_user(username="did:key:z6Mkdcbyers13one")
+        deck1 = UserLinkDeck.objects.create(
+            user=u1,
+            handle="dcbyers13[1]",
+            discriminator=0,
+            nostr_pubkey=pk_bracket,
+            is_public=True,
+        )
+        self.assertEqual(deck1.nip05, "dcbyers13_1@iyou.me")
+
+        # Row with bracket handle and cleared nip05 tests regex fallback in both lookup & enumeration
+        u2 = User.objects.create_user(username="did:key:z6Mkfallbacktwo")
+        deck2 = UserLinkDeck.objects.create(
+            user=u2,
+            handle="my_name[2]",
+            discriminator=0,
+            nostr_pubkey=pk_fallback,
+            is_public=True,
+        )
+        UserLinkDeck.objects.filter(pk=deck2.pk).update(nip05="")
+
+        res_single = self.client.get("/.well-known/nostr.json?name=dcbyers13_1")
+        self.assertEqual(res_single.status_code, 200)
+        self.assertEqual(res_single.json()["names"]["dcbyers13_1"], pk_bracket)
+
+        res_fallback = self.client.get("/.well-known/nostr.json?name=my_name_2")
+        self.assertEqual(res_fallback.status_code, 200)
+        self.assertEqual(res_fallback.json()["names"]["my_name_2"], pk_fallback)
+
+        res_all = self.client.get("/.well-known/nostr.json")
+        self.assertEqual(res_all.status_code, 200)
+        names = res_all.json()["names"]
+        self.assertEqual(names.get("dcbyers13_1"), pk_bracket)
+        self.assertNotIn("dcbyers13[1]", names)
+        self.assertEqual(names.get("my_name_2"), pk_fallback)
+        self.assertNotIn("my_name[2]", names)
+
 
 class ClosedEcosystemIdentityAndRelayTests(TestCase):
     def test_resolve_deck_pubkey_prefers_nostr_pubkey_over_username_hex(self):

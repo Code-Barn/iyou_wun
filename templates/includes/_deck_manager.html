@@ -11,15 +11,19 @@
 
   <div class="grid gap-3 sm:grid-cols-2">
     <div class="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
-      <div class="text-[10px] uppercase font-bold tracking-wider text-slate-400">Claimed Handle</div>
-      <div id="deckHandleDisplay" class="text-sm font-mono text-slate-800 dark:text-slate-100">—</div>
-      <a id="deckCanonicalUrl" href="#" class="text-[11px] font-mono text-violet-600 dark:text-violet-400 hover:underline break-all"></a>
-      <div class="flex gap-2">
-        <input id="deckHandleInput" type="text" maxlength="32" placeholder="your-handle"
-               class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-violet-500" />
-        <button id="deckClaimBtn" type="button" onclick="claimDeckHandle(event)"
-                class="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-mono font-semibold">Claim</button>
+      <div class="text-[10px] uppercase font-bold tracking-wider text-slate-400">Claimed Handle &amp; NIP-05</div>
+      <div id="deckHandleDisplay" class="text-sm font-mono font-semibold text-slate-800 dark:text-slate-100">{% if deck and deck.handle %}@{{ deck.handle }}{% else %}Unclaimed{% endif %}</div>
+      <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+        NIP-05: <span id="deckManagerNip05" class="text-violet-600 dark:text-violet-400">{% if deck and deck.nip05 %}{{ deck.nip05 }}{% elif deck and deck.handle %}{{ deck.handle }}@iyou.me{% else %}—{% endif %}</span>
       </div>
+      <a id="deckCanonicalUrl" href="{% if deck and deck.handle %}/@{{ deck.handle }}{% else %}#{% endif %}" class="block text-[11px] font-mono text-violet-600 dark:text-violet-400 hover:underline break-all">{% if deck and deck.handle %}/@{{ deck.handle }}{% endif %}</a>
+      <a id="deckManageOnLinkBtn"
+         href="https://link.iyou.me/manager{% if deck and deck.handle %}?handle={{ deck.handle|urlencode }}{% endif %}"
+         target="_blank" rel="noopener noreferrer"
+         class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-mono font-semibold transition">
+        <span>Claim / Manage @handle on iyou_link</span>
+        <span aria-hidden="true">↗</span>
+      </a>
     </div>
 
     <div class="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">

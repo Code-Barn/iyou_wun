@@ -39,40 +39,42 @@ class DashboardGraduationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, GRADUATION_URL)
 
-    @patch("apps.core.views._broadcast_signed_event", return_value=["wss://relay.iyou.me"])
     @patch("apps.core.views.relay_req", return_value={})
-    def test_handle_claim_form_is_rendered_and_persists_nip05(self, _relay, _broadcast):
+    def test_handle_card_delegates_to_iyou_link_and_renders_synced_handle(self, _relay):
         self._login(self.managed, "managed_free")
         response = self.client.get(reverse("dashboard"))
         self.assertContains(response, "Network Handle")
-        self.assertContains(response, 'id="profileHandleInput"')
+        self.assertNotContains(response, 'id="profileHandleInput"')
+        self.assertNotContains(response, "submitProfileHandle")
+        self.assertNotContains(response, 'id="deckHandleInput"')
+        self.assertContains(response, "https://link.iyou.me/manager")
+        self.assertContains(response, 'id="link-deck-manager-iframe"')
+        self.assertContains(response, "meshProfileSync")
+        self.assertContains(response, "https://link.iyou.me/api/deck/by-did/")
 
-        claimed = self.client.post(
+        # Direct local handle minting is delegated to iyou_link (HTTP 410 Gone).
+        delegated = self.client.post(
             reverse("api_deck_handle"),
             data=json.dumps({"handle": "@sovereign_alice"}),
             content_type="application/json",
         )
-        self.assertEqual(claimed.status_code, 200)
-        data = claimed.json()
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["handle"], "sovereign_alice")
-        self.assertEqual(data["nip05"], "sovereign_alice@iyou.me")
-
-        deck = UserLinkDeck.objects.get(user=self.managed)
-        self.assertEqual(deck.handle, "sovereign_alice")
-        self.assertEqual(deck.nip05, "sovereign_alice@iyou.me")
-
-        # Idempotent reclaim keeps the same handle/discriminator.
-        again = self.client.post(
-            reverse("api_deck_handle"),
-            data=json.dumps({"handle": "sovereign_alice"}),
-            content_type="application/json",
+        self.assertEqual(delegated.status_code, 410)
+        self.assertEqual(
+            delegated.json(),
+            {
+                "error": "delegated_to_iyou_link",
+                "registrar_url": "https://link.iyou.me/manager",
+            },
         )
-        self.assertEqual(again.status_code, 200)
-        self.assertEqual(again.json()["nip05"], "sovereign_alice@iyou.me")
-        deck.refresh_from_db()
-        self.assertEqual(deck.discriminator, 0)
+        self.assertFalse(
+            UserLinkDeck.objects.filter(user=self.managed, handle="sovereign_alice").exists()
+        )
 
+        # Cached synced deck renders read-only handle, NIP-05, and iframe query param.
+        deck, _ = UserLinkDeck.objects.get_or_create(user=self.managed)
+        deck.handle = "sovereign_alice"
+        deck.discriminator = 0
+        deck.save()
         response = self.client.get(reverse("dashboard"))
         self.assertContains(response, "@sovereign_alice")
         self.assertContains(response, "sovereign_alice@iyou.me")

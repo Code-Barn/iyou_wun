@@ -13,6 +13,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+import re
+
 from django.conf import settings
 from django.db import models
 
@@ -106,13 +108,14 @@ class UserLinkDeck(models.Model):
             return ""
 
     def save(self, *args, **kwargs):
-        """Automatically derive NIP-05 address from handle and discriminator."""
+        """Automatically derive DNS-safe NIP-05 address from handle and discriminator."""
         if self.handle:
             clean_handle = self.handle.lower().lstrip("@").strip()
+            localpart = re.sub(r"[\[\]]+", "_", clean_handle).rstrip("_")
             if self.discriminator and self.discriminator > 0:
-                self.nip05 = f"{clean_handle}_{self.discriminator}@iyou.me"
+                self.nip05 = f"{localpart}_{self.discriminator}@iyou.me"
             else:
-                self.nip05 = f"{clean_handle}@iyou.me"
+                self.nip05 = f"{localpart}@iyou.me"
         if "update_fields" in kwargs and kwargs["update_fields"] is not None:
             kwargs["update_fields"] = list(set(kwargs["update_fields"]) | {"nip05"})
         super().save(*args, **kwargs)

@@ -5227,18 +5227,20 @@ def api_deck_handle(request):
     except json.JSONDecodeError:
         return JsonResponse({"error": "invalid JSON body"}, status=400)
 
-    raw_handle = data.get("handle")
     headline = data.get("headline")
 
-    if raw_handle:
-        try:
-            deck = claim_handle(request.user, raw_handle)
-        except HandleValidationError as exc:
-            return JsonResponse({"error": str(exc)}, status=400)
-    else:
-        deck = _get_user_deck(request.user)
-        if deck is None:
-            return JsonResponse({"error": "Claim a handle first."}, status=400)
+    if "handle" in data and data.get("handle") is not None:
+        return JsonResponse(
+            {
+                "error": "delegated_to_iyou_link",
+                "registrar_url": "https://link.iyou.me/manager",
+            },
+            status=410,
+        )
+
+    deck = _get_user_deck(request.user)
+    if deck is None:
+        return JsonResponse({"error": "Claim a handle first."}, status=400)
 
     if isinstance(headline, str):
         deck.headline = headline.strip()[:160]
@@ -5248,6 +5250,9 @@ def api_deck_handle(request):
     # freshly computed value available to the dashboard immediately.
     from .custodial_keys import is_custodial_user, sign_as_managed
 
+    handle_localpart = re.sub(r"[\[\]]+", "_", deck.handle or "").rstrip("_")
+    derived_nip05 = deck.nip05 or f"{handle_localpart}@iyou.me"
+
     if is_custodial_user(request.user, request):
         try:
             metadata = {
@@ -5256,7 +5261,7 @@ def api_deck_handle(request):
                 "about": deck.headline or "",
                 "picture": deck.avatar_url or "",
                 "banner": deck.banner_url or "",
-                "nip05": deck.nip05 or f"{deck.handle}@iyou.me",
+                "nip05": derived_nip05,
                 "lud16": deck.lud16 or "",
             }
             kind0_event = sign_as_managed(
@@ -5275,7 +5280,7 @@ def api_deck_handle(request):
     return JsonResponse({
         "ok": True,
         "handle": deck.handle,
-        "nip05": deck.nip05 or f"{deck.handle}@iyou.me",
+        "nip05": derived_nip05,
         "discriminator": deck.discriminator,
         "display_handle": deck.display_handle,
         "canonical_url": deck.canonical_path,
@@ -5306,6 +5311,8 @@ def api_deck_items(request):
         return JsonResponse({
             "handle": deck.handle if deck else "",
             "display_handle": deck.display_handle if deck else "",
+            "nip05": deck.nip05 if deck else "",
+            "canonical_url": deck.canonical_path if deck else "",
             "headline": deck.headline if deck else "",
             "is_verified": bool(deck and deck.is_verified),
             "verified_source_url": deck.verified_source_url if deck else "",
@@ -5501,40 +5508,58 @@ def nip05_well_known(request):
         root_pubkey = get_public_key_hex(get_node_signing_key())
         _store("_", root_pubkey)
     elif name:
-        # Try direct handle match first
+        # 1. Exact canonical NIP-05 match first (RFC-006 v1.2.0)
         deck = (
             UserLinkDeck.objects.filter(is_public=True)
-            .filter(Q(handle__iexact=name) | Q(user__username__iexact=name))
+            .filter(Q(nip05__iexact=f"{name}@iyou.me"))
             .select_related("user")
             .first()
         )
-        
-        # If not found, try discriminator translation (handle_disc format -> handle[disc])
-        if not deck and "_" in name:
-            # Convert format like "handle_2" to "handle[2]" for lookup
-            alt_name = name.replace("_", "[") + "]"
-            try:
-                h_part = alt_name.split("[")[0]
-                disc_part = int(alt_name.split("[")[1].rstrip("]"))
+
+        # 2. Direct handle (discriminator=0) or username match
+        if not deck:
+            deck = (
+                UserLinkDeck.objects.filter(is_public=True)
+                .filter(Q(handle__iexact=name, discriminator=0) | Q(user__username__iexact=name))
+                .select_related("user")
+                .first()
+            )
+
+        # 3. Discriminator fallback: parse trailing _<N> cleanly so handles with
+        # underscores (e.g. my_name_2) never raise ValueError.
+        if not deck:
+            m = re.fullmatch(r"(.+)_([1-9][0-9]*)", name)
+            if m:
+                h_part, disc_str = m.group(1), m.group(2)
+                disc_part = int(disc_str)
+                bracket_handle = f"{h_part}[{disc_part}]"
                 deck = (
                     UserLinkDeck.objects.filter(is_public=True)
-                    .filter(Q(handle__iexact=h_part) & Q(discriminator=disc_part))
+                    .filter(
+                        (Q(handle__iexact=h_part) & Q(discriminator=disc_part))
+                        | Q(handle__iexact=bracket_handle)
+                    )
                     .select_related("user")
                     .first()
                 )
-            except (ValueError, IndexError):
-                pass
-        
+
         if deck:
             _store(name, _resolve_deck_pubkey(deck))
     else:
-        # No name -> return all verified public handles (capped at 100).
+        # No name -> return all verified public handles keyed by DNS-safe NIP-05 localpart (capped at 100).
         for deck in (
             UserLinkDeck.objects.filter(is_public=True)
             .select_related("user")
-            .order_by("handle")[:100]
+            .order_by("handle", "discriminator")[:100]
         ):
-            _store(deck.handle, _resolve_deck_pubkey(deck))
+            if deck.nip05 and "@" in deck.nip05:
+                nip05_localpart = deck.nip05.split("@", 1)[0].strip().lower()
+            else:
+                nip05_localpart = re.sub(r"[\[\]]+", "_", (deck.handle or "").strip().lower()).rstrip("_")
+                if deck.discriminator and deck.discriminator > 0:
+                    nip05_localpart = f"{nip05_localpart}_{deck.discriminator}"
+            if nip05_localpart:
+                _store(nip05_localpart, _resolve_deck_pubkey(deck))
 
     response = JsonResponse(payload)
     response["Access-Control-Allow-Origin"] = "*"

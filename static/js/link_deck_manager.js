@@ -10,11 +10,19 @@
     var deckInfo = {
         handle: null,
         display_handle: null,
+        nip05: null,
         canonical_url: null,
         is_verified: false,
         verified_source_url: "",
     };
     var activeChallenge = null;
+
+    function deriveNip05(handle) {
+        if (!handle) return "";
+        var clean = String(handle).trim().replace(/^@/, "").toLowerCase();
+        if (!clean) return "";
+        return clean.replace(/[\[\]]+/g, "_").replace(/_+$/, "") + "@iyou.me";
+    }
 
     function deckCsrf() {
         var cookieToken = (typeof getCookie === "function") ? getCookie("wun_csrftoken") : "";
@@ -54,15 +62,23 @@
     function renderHandleBanner() {
         var displayEl = document.getElementById("deckHandleDisplay");
         var urlEl = document.getElementById("deckCanonicalUrl");
-        var inputEl = document.getElementById("deckHandleInput");
+        var nip05El = document.getElementById("deckManagerNip05");
+        var manageBtn = document.getElementById("deckManageOnLinkBtn");
         if (!displayEl || !urlEl) return;
         if (deckInfo.handle) {
-            displayEl.textContent = deckInfo.display_handle || ("@" + deckInfo.handle);
-            urlEl.textContent = absoluteDeckUrl(deckInfo.canonical_url);
-            if (inputEl) inputEl.value = deckInfo.handle;
+            var cleanHandle = String(deckInfo.handle).trim().replace(/^@/, "").toLowerCase();
+            displayEl.textContent = deckInfo.display_handle || ("@" + cleanHandle);
+            var canonicalPath = deckInfo.canonical_url || ("/@" + cleanHandle);
+            urlEl.textContent = absoluteDeckUrl(canonicalPath);
+            urlEl.href = canonicalPath;
+            if (nip05El) nip05El.textContent = deckInfo.nip05 || deriveNip05(cleanHandle);
+            if (manageBtn) manageBtn.href = "https://link.iyou.me/manager?handle=" + encodeURIComponent(cleanHandle);
         } else {
             displayEl.textContent = "Unclaimed";
             urlEl.textContent = "—";
+            urlEl.href = "#";
+            if (nip05El) nip05El.textContent = "—";
+            if (manageBtn) manageBtn.href = "https://link.iyou.me/manager";
         }
     }
 
@@ -156,7 +172,8 @@
     function applyDeckPayload(data) {
         deckInfo.handle = data.handle || null;
         deckInfo.display_handle = data.display_handle || null;
-        deckInfo.canonical_url = data.canonical_url || null;
+        deckInfo.nip05 = data.nip05 || deriveNip05(deckInfo.handle) || null;
+        deckInfo.canonical_url = data.canonical_url || (deckInfo.handle ? ("/@" + String(deckInfo.handle).replace(/^@/, "")) : null);
         deckInfo.is_verified = Boolean(data.is_verified);
         deckInfo.verified_source_url = data.verified_source_url || "";
         deckItems = data.items || [];
@@ -176,26 +193,33 @@
         refreshDeck();
     }
 
+    /**
+     * @deprecated RFC-006 v1.2.0: Handle claiming is delegated to iyou_link
+     * (https://link.iyou.me/manager). Direct local handle minting in iyou_wun
+     * has been removed.
+     */
     function claimDeckHandle(event) {
-        event.preventDefault();
-        var input = document.getElementById("deckHandleInput");
-        var handle = (input && input.value || "").trim();
-        if (!handle) { showDeckStatus("Enter a handle first.", true); return false; }
-        var btn = document.getElementById("deckClaimBtn");
-        btn.disabled = true;
-        deckFetch("/api/deck/handle", { method: "POST", body: JSON.stringify({ handle: handle }) })
-            .then(function (data) {
-                var claimedHandle = (data && data.handle) || handle;
-                if (window.bridgeClient && typeof window.bridgeClient.setProfileMetadata === "function") {
-                    window.bridgeClient.setProfileMetadata({ handle: claimedHandle });
-                }
-                return refreshDeck();
-            })
-            .then(function () { showDeckStatus("Handle claimed."); })
-            .catch(function (err) { showDeckStatus(err.message, true); })
-            .finally(function () { btn.disabled = false; });
+        if (event && event.preventDefault) event.preventDefault();
+        var registrarUrl = "https://link.iyou.me/manager";
+        if (typeof console !== "undefined" && console.warn) {
+            console.warn("[link_deck_manager] claimDeckHandle() is deprecated; delegate to " + registrarUrl);
+        }
+        showDeckStatus("Handle claiming is delegated to iyou_link (" + registrarUrl + ").", false);
         return false;
     }
+
+    window.addEventListener("meshProfileSync", function (e) {
+        var p = e && e.detail;
+        if (!p || !p.handle) return;
+        var clean = String(p.handle).trim().replace(/^@/, "").toLowerCase();
+        if (!clean) return;
+        deckInfo.handle = clean;
+        deckInfo.display_handle = "@" + clean;
+        deckInfo.nip05 = (p.nip05 && String(p.nip05).trim()) || deriveNip05(clean);
+        deckInfo.canonical_url = "/@" + clean;
+        renderHandleBanner();
+        renderDeckItems();
+    });
 
     function saveDeckHeadline() {
         var input = document.getElementById("deckHeadlineInput");
