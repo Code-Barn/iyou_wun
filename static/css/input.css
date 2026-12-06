@@ -42,15 +42,13 @@ html, body {
 
 /* --- Mobile bottom nav vs. floating dock coordination --- */
 /* The bottom dock owns fixed bottom chrome below the md breakpoint. Suppress
-   the Map launcher and the Messaging dock only on views that render that nav;
-   desktop and views without a bottom nav retain both overlays. */
+   only the Map launcher and the desktop Messaging bottom launcher bar
+   (#iyou-chat-dock-bar) on views that render that nav; keep the outer chat
+   dock root and slide-out drawer panel (#iyou-chat-dock-panel) visible so
+   tapping CHAT in the mobile bottom bar opens the right-edge drawer. */
 @media (max-width: 767px) {
   body.has-mobile-bottom-nav #iyou-map-launcher,
-  body.has-mobile-bottom-nav #iyou-chat-dock,
-  body.has-mobile-bottom-nav [data-iyou-chat-dock],
-  body.has-mobile-bottom-nav .iyou-chat-dock,
-  body.has-mobile-bottom-nav #floating-chat-dock,
-  body.has-mobile-bottom-nav #floating-chat-root {
+  body.has-mobile-bottom-nav #iyou-chat-dock-bar {
     display: none !important;
   }
 }

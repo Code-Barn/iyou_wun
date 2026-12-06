@@ -208,7 +208,7 @@
     {% if user.is_authenticated %}
       <!-- iyou_chat Sovereign Dock Integration -->
       <script 
-        src="{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}/static/js/dock_embed.js" 
+        src="{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}/static/js/dock_embed.js?v=20261120" 
         data-chat-origin="{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}"
         data-mobile-bottom-offset="64px"
         defer>
@@ -223,27 +223,20 @@
           }
         };
 
-        // dock_embed.js mounts the Messaging dock from iyou_chat and may use a
-        // legacy root id. Stamp the canonical marker on whichever root appears
-        // so the mobile suppression rule catches it deterministically.
-        (function () {
-          function markDock() {
-            ['iyou-chat-dock', 'floating-chat-dock', 'floating-chat-root'].forEach(function (id) {
-              var el = document.getElementById(id);
-              if (el && !el.hasAttribute('data-iyou-chat-dock')) {
-                el.setAttribute('data-iyou-chat-dock', '');
+        document.addEventListener('DOMContentLoaded', () => {
+          const mobileChatBtn = document.getElementById('mobile-nav-chat-btn');
+          if (mobileChatBtn && !mobileChatBtn.dataset.dockBound) {
+            mobileChatBtn.dataset.dockBound = '1';
+            mobileChatBtn.style.touchAction = 'manipulation';
+            mobileChatBtn.addEventListener('click', (e) => {
+              if (!e.metaKey && !e.ctrlKey && e.button === 0 && window.IyouChatDock) {
+                e.preventDefault();
+                e.stopPropagation();
+                window.IyouChatDock.toggle();
               }
             });
           }
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', markDock);
-          } else {
-            markDock();
-          }
-          if (typeof MutationObserver !== 'undefined') {
-            new MutationObserver(markDock).observe(document.body, { childList: true, subtree: true });
-          }
-        })();
+        });
 
         function handleChatState(open) {
           var isOpen = Boolean(open);
