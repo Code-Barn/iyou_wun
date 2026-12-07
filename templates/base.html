@@ -208,9 +208,9 @@
     {% if user.is_authenticated %}
       <!-- iyou_chat Sovereign Dock Integration -->
       <script 
-        src="{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}/static/js/dock_embed.js?v=20261120" 
+        src="{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}/static/js/dock_embed.js?v=20261206" 
         data-chat-origin="{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}"
-        data-mobile-bottom-offset="64px"
+        data-mobile-bottom-offset="0px"
         defer>
       </script>
       <script>
