@@ -39,9 +39,10 @@ class MobileNavChatAndNotificationCoordinationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         content = response.content.decode("utf-8")
 
-        # 1. Dock embed is cache-busted and has data-mobile-bottom-offset="0px"
-        self.assertIn("dock_embed.js?v=20261206", content)
+        # 1. Dock embed is cache-busted, has data-mobile-bottom-offset="0px", and passes auth hint
+        self.assertIn("dock_embed.js?v=20261207", content)
         self.assertIn('data-mobile-bottom-offset="0px"', content)
+        self.assertIn('data-user-authenticated="true"', content)
 
         # 2. Explicit DOMContentLoaded touch/click listener binding for #mobile-nav-chat-btn
         self.assertIn("mobileChatBtn.dataset.dockBound = '1'", content)
@@ -62,8 +63,9 @@ class MobileNavChatAndNotificationCoordinationTests(TestCase):
         from django.conf import settings
 
         src = (settings.BASE_DIR / "templates" / "link_deck.html").read_text()
-        self.assertIn("dock_embed.js?v=20261206", src)
+        self.assertIn("dock_embed.js?v=20261207", src)
         self.assertIn('data-mobile-bottom-offset="0px"', src)
+        self.assertIn("data-user-authenticated=", src)
 
     def test_mobile_css_only_hides_desktop_dock_bar_not_wrapper(self):
         import re
