@@ -897,15 +897,17 @@
                     // Persist the enclave's true Secp256k1 Nostr pubkey so every
                     // downstream signature/query uses the real identity instead of a
                     // DID-derived placeholder, and mirror it into the Django session.
-                    // Guard: only call syncKeysToServer (and persist localStorage nostr_pubkey_hex)
-                    // when (prof.level === undefined || prof.level === 1) AND (!window.CURRENT_SESSION_DID || !prof.did || prof.did === window.CURRENT_SESSION_DID).
-                    // If iyou_home is switched to a Level 2 burner/dependent persona (prof.level === 2), log a debug message.
-                    var profLevel = prof.level !== undefined ? (typeof prof.level === "string" ? parseInt(prof.level, 10) : prof.level) : undefined;
-                    var isL1 = (profLevel === undefined || profLevel === 1);
+                    // RFC-007: Allow any active non-anchor sovereign persona (level >= 1,
+                    // never L0) matching CURRENT_SESSION_DID to sync its 64-hex Secp256k1 key.
+                    var rawProfLevel = prof.level !== undefined ? prof.level : prof.derivation_index;
+                    var profLevel = rawProfLevel !== undefined && rawProfLevel !== null
+                        ? (typeof rawProfLevel === "string" ? parseInt(rawProfLevel, 10) : rawProfLevel)
+                        : undefined;
+                    var isOperationalPersona = (profLevel === undefined || (!isNaN(profLevel) && profLevel >= 1));
                     var sessionDid = (typeof window.CURRENT_SESSION_DID === "string") ? window.CURRENT_SESSION_DID : "";
                     var isSessionMatch = (!sessionDid || !prof.did || prof.did === sessionDid);
 
-                    if (isL1 && isSessionMatch) {
+                    if (isOperationalPersona && isSessionMatch) {
                         var syncedHex = prof.nostr_pubkey_hex || prof.pubkey_hex || prof.pubkey || "";
                         if (syncedHex) {
                             try { localStorage.setItem("nostr_pubkey_hex", String(syncedHex)); } catch (e) { /* ignore storage quotas */ }
@@ -917,7 +919,7 @@
                             this.flushPendingKeySync();
                         }
                     } else {
-                        console.debug("[Bridge] Skipping L1 key sync for Level 2 sub-persona (level: " + prof.level + ", did: " + prof.did + ")");
+                        console.debug("[Bridge] Skipping key sync for non-matching or L0 persona (level: " + profLevel + ", did: " + prof.did + ")");
                     }
 
                     this.updateActivePersonaUI(prof);

@@ -57,7 +57,9 @@ from services.poly_client import PolyClient, PolyConnectionError
 
 from .did_kit import b58decode, get_node_signing_key, get_public_key_hex, issue_vc
 from .identity import (
+    decorate_author_identity,
     get_ecosystem_pubkeys,
+    hydrate_deck_from_link,
     invalidate_author_identity,
     invalidate_ecosystem_cache,
     resolve_author_identity,
@@ -862,7 +864,7 @@ def _find_user_by_pubkey(hex_pubkey):
         return UserModel.objects.filter(username=cached_username).first()
 
     try:
-        deck = UserLinkDeck.objects.filter(nostr_pubkey=hex_pubkey.lower()).select_related("user").first()
+        deck = UserLinkDeck.objects.filter(nostr_pubkey__iexact=hex_pubkey.lower()).select_related("user").first()
         if deck is not None:
             lookup_cache[hex_pubkey] = deck.user.username
             return deck.user
@@ -870,15 +872,12 @@ def _find_user_by_pubkey(hex_pubkey):
         pass
 
     try:
-        coincident = UserModel.objects.filter(username=hex_pubkey.lower()).first()
+        coincident = UserModel.objects.filter(
+            username__in=[hex_pubkey.lower(), f"did:iyou:0x{hex_pubkey.lower()}"]
+        ).first()
         if coincident is not None:
             lookup_cache[hex_pubkey] = coincident.username
             return coincident
-        matches = UserModel.objects.all()
-        for u in matches:
-            if did_to_pubkey(u.username) == hex_pubkey.lower() or u.username.lower() == hex_pubkey.lower():
-                lookup_cache[hex_pubkey] = u.username
-                return u
     except Exception:
         pass
 
@@ -896,24 +895,11 @@ def _reset_find_user_by_pubkey_cache():
 
 
 def _did_author_key_for_relays(did):
-    """Return the DID-derived pubkey for relay author queries, or "".
+    """Return a verified 64-hex Secp256k1 pubkey for relay author queries, or "".
 
-    Inclusive by design. ``did:key:z6Mk...`` is an Ed25519 multibase DID whose
-    32 bytes are *not* a secp256k1 x-only point (verified: they fail the
-    curve equation), so a strict protocol reading would exclude it. The enclave
-    nonetheless publishes with the DID-derived value as the author field and
-    ``author_did`` maps it back to the owning ``did:key:z6Mk...``, so every note
-    written during the early enclave transition is stored under exactly that key.
-
-    Excluding it would make those historical notes unreachable and re-create the
-    "Posts (0)" symptom on keyless decks, so it is retained as a candidate. A
-    conformant public relay simply returns no events for it, which costs one
-    extra filter entry and hides nothing.
-
-    Recognised forms:
-      * a bare 64-char hex key,
-      * ``did:iyou:0x<64-hex>`` -- the enclave's native DID,
-      * ``did:key:z6Mk...`` -- Ed25519 DID, included for enclave continuity.
+    Per RFC-007 §2.2, Ed25519 ``did:key:z6Mk...`` multicodec bytes are NEVER
+    derived into Nostr pubkeys. Only direct 64-char hex keys and legacy
+    ``did:iyou:0x<64-hex>`` Secp256k1 identifiers are returned here.
     """
     if not did or not isinstance(did, str):
         return ""
@@ -924,9 +910,6 @@ def _did_author_key_for_relays(did):
         hex_part = d.split("did:iyou:0x", 1)[1].strip()
         if re.fullmatch(r"[0-9a-fA-F]{64}", hex_part):
             return hex_part.lower()
-    if d.startswith("did:key:z"):
-        derived = did_to_pubkey(d) or ""
-        return derived.lower() if re.fullmatch(r"[0-9a-fA-F]{64}", derived) else ""
     return ""
 
 
@@ -1010,9 +993,10 @@ def _resolve_profile_candidates(identifier):
             owner_user = found_user
             owner_deck = UserLinkDeck.objects.filter(user=owner_user).first()
             carried = "did"
-            # Inclusive: deck key + DID-derived key, prioritizing deck.nostr_pubkey
+            if owner_deck and not _deck_nostr_hex(owner_deck) and owner_user.username.startswith("did:"):
+                hydrate_deck_from_link(owner_user.username, deck=owner_deck)
             candidates = _author_candidates_for_deck(owner_deck, owner_user.username)
-            hex_pubkey = candidates[0] if candidates else (did_to_pubkey(owner_user.username) or "")
+            hex_pubkey = candidates[0] if candidates else ""
             return carried, owner_user, owner_deck, hex_pubkey, candidates
 
     if re.fullmatch(r"[0-9a-fA-F]{64}", identifier):
@@ -1059,11 +1043,10 @@ def _resolve_profile_candidates(identifier):
             owner_deck = deck
             owner_user = deck.user
             carried = "handle"
-            # Inclusive: a deck that never synced a Nostr key still resolves its
-            # historical posts, which the enclave filed under the DID-derived
-            # author value. A synced deck key takes precedence as the canonical
-            # identity for the page.
-            candidates = _author_candidates_for_deck(deck, deck.user.username if deck.user_id else "")
+            owner_username = deck.user.username if deck.user_id else ""
+            if not _deck_nostr_hex(deck) and owner_username.startswith("did:"):
+                hydrate_deck_from_link(owner_username, deck=deck)
+            candidates = _author_candidates_for_deck(deck, owner_username)
             hex_pubkey = candidates[0] if candidates else ""
             return carried, owner_user, owner_deck, hex_pubkey, candidates
 
@@ -1134,7 +1117,7 @@ def dashboard(request):
 
     ensure_custodial_keypair(request.user)
     user_pubkey = get_effective_user_pubkey(request)
-    user_npub = did_to_npub(request.user.username)
+    user_npub = hex_to_npub(user_pubkey) if user_pubkey else ""
     relays = get_relays_for_request(request)
     # Render the full catalog, not just the active fleet, so the Switchboard can
     # list every known relay with its default participation state. The browser
@@ -1162,37 +1145,8 @@ def dashboard(request):
 
 
 def get_iyou_pubkeys():
-    """Extract public key hexes of registered UserLinkDeck creators and local auth records."""
-    try:
-        from django.contrib.auth import get_user_model
-        User = get_user_model()
-        deck_usernames = list(
-            UserLinkDeck.objects.exclude(user__username="").values_list("user__username", flat=True)
-        )
-        auth_usernames = list(
-            User.objects.exclude(username="").values_list("username", flat=True)
-        )
-        all_raw = set(deck_usernames) | set(auth_usernames)
-    except Exception:
-        all_raw = set()
-
-    pubkeys = set()
-    for u in all_raw:
-        if not u:
-            continue
-        pk = did_to_pubkey(u)
-        if pk and len(pk) == 64:
-            pubkeys.add(pk.lower())
-        elif len(u) == 64 and re.fullmatch(r"[0-9a-fA-F]{64}", u):
-            pubkeys.add(u.lower())
-        elif u.startswith("npub1"):
-            try:
-                npk = npub_to_hex(u)
-                if npk and len(npk) == 64:
-                    pubkeys.add(npk.lower())
-            except Exception:
-                pass
-    return list(pubkeys)
+    """Return validated 64-hex Secp256k1 pubkeys registered on UserLinkDeck."""
+    return sorted(get_ecosystem_pubkeys())
 
 
 def calculate_trending_tags(events: list[dict], iyou_pubkeys: set[str] | None = None, iyou_event_ids: set[str] | None = None) -> tuple[list[dict], list[dict]]:
@@ -2146,7 +2100,7 @@ def api_profile_notes(request, identifier):
     except (ValueError, TypeError):
         limit = 50
     
-    filter_obj = {"kinds": [1, 6, 30023], "authors": list(set(author_candidates)), "limit": limit}
+    filter_obj = {"kinds": [1, 6, 1063, 30023], "authors": list(set(author_candidates)), "limit": limit}
     if until:
         try:
             filter_obj["until"] = int(until)
@@ -2189,30 +2143,32 @@ def api_profile_notes(request, identifier):
     # Check if we likely have more results
     has_more = len(sorted_events) >= limit
     
-    # Fetch profile data for enrichment (quick fetch with deadline)
+    # Fetch profile data for enrichment (quick fetch with deadline, newest Kind 0 wins)
     profile = {}
     try:
         profile_deadline = time.time() + 0.5  # 500ms for profile fetch
         profile_events = relay_req(
-            {"kinds": [0], "authors": list(set(author_candidates)), "limit": 1},
+            {"kinds": [0], "authors": list(set(author_candidates)), "limit": 5},
             relay_urls=relays,
             deadline=profile_deadline
         )
         if profile_events:
             events_list = list(profile_events.values()) if isinstance(profile_events, dict) else profile_events
-            if events_list:
+            k0_events = [ev for ev in events_list if isinstance(ev, dict) and ev.get("kind") == 0]
+            candidate_k0 = k0_events if k0_events else [ev for ev in events_list if isinstance(ev, dict)]
+            if candidate_k0:
+                latest_k0 = max(candidate_k0, key=lambda ev: ev.get("created_at", 0))
                 try:
-                    profile = json.loads(events_list[0].get("content", "{}"))
+                    profile = json.loads(latest_k0.get("content", "{}"))
                 except (json.JSONDecodeError, TypeError):
                     pass
     except Exception:
         pass
     
-    # Enrich events with profile data
-    from .nip10 import is_ecosystem_envelope
+    # Enrich events with canonical author identity (unified with Feed & Thread)
+    from .nip10 import extract_media_from_note, is_ecosystem_envelope
 
-    # resolve_author_did walks the user registry, so memoize per unique pubkey
-    # instead of re-scanning for every note in the batch.
+    # resolve_author_did walks the deck registry, so memoize per unique pubkey
     did_cache = {}
 
     def _author_did(pubkey):
@@ -2224,43 +2180,41 @@ def api_profile_notes(request, identifier):
 
     notes = []
     for e in sorted_events:
-        event_pubkey = e.get("pubkey", "") or hex_pubkey
-        # The profile payload is consumed by appendNoteToFeed, whose circle gate
-        # keys off these flags. Resolve them from the ecosystem envelope (tags /
-        # platform-relay provenance) plus the local author registry so a profile
-        # page never drops the very notes it just fetched.
+        event_pubkey = (e.get("pubkey", "") or hex_pubkey).strip().lower()
         in_envelope = is_ecosystem_envelope(e)
         author_did = _author_did(event_pubkey)
-        note = {
-            "id": e.get("id", ""),
-            "pubkey": event_pubkey,
-            "pubkey_hex": event_pubkey,
-            # This payload is consumed by appendNoteToFeed -> buildCardHtml,
-            # which routes the author link off this field. Without it the client
-            # fell back to a truncated "3b665cc76c15..." label and produced
-            # /profile/3b665cc76c15.../, a dead route. hex_to_npub is defined in
-            # this module (not apps.core.nip10).
-            "npub": hex_to_npub(event_pubkey) if event_pubkey else "",
-            "created_at": e.get("created_at", 0),
-            "created_at_epoch": e.get("created_at", 0),
-            "content": e.get("content", ""),
-            "kind": e.get("kind", 1),
-            "tags": e.get("tags", []),
-            "sig": e.get("sig", ""),
-            "author_name": profile.get("name") or profile.get("display_name") or "",
-            "author_avatar": profile.get("picture") or "",
-            "author_did": author_did,
-            "is_iyou_native": bool(in_envelope or author_did or e.get("kind") == 30023),
-            "is_sovereign": bool(author_did),
-            "display_content": e.get("content", ""),
-            "media_attachments": [],
-            "repost_count": 0,
-            "reply_count": 0,
-            "like_count": 0,
-        }
+        kind0_name = profile.get("display_name") or profile.get("name") or ""
         if e.get("kind") == 30023:
-            _enrich_root(note, 30023, {event_pubkey: profile}, lambda ts: ts)
+            note = _enrich_root(e, 30023, {event_pubkey: profile}, lambda ts: ts)
             note["is_proposal"] = True
+            note["created_at_epoch"] = e.get("created_at", 0)
+            note["is_iyou_native"] = bool(note.get("is_iyou_native") or note.get("is_ecosystem_member") or in_envelope or author_did or True)
+        else:
+            note = {
+                "id": e.get("id", ""),
+                "pubkey": event_pubkey,
+                "pubkey_hex": event_pubkey,
+                "npub": hex_to_npub(event_pubkey) if event_pubkey else "",
+                "created_at": e.get("created_at", 0),
+                "created_at_epoch": e.get("created_at", 0),
+                "content": e.get("content", ""),
+                "kind": e.get("kind", 1),
+                "tags": e.get("tags", []),
+                "sig": e.get("sig", ""),
+                "author_name": kind0_name,
+                "author_avatar": profile.get("picture") or "",
+                "author_did": author_did,
+                "nip05": profile.get("nip05") or "",
+                "has_nip05": bool(profile.get("nip05")),
+                "is_iyou_native": bool(in_envelope or author_did),
+                "is_sovereign": bool(author_did),
+                "display_content": e.get("content", ""),
+                "media_attachments": [],
+                "repost_count": 0,
+                "reply_count": 0,
+                "like_count": 0,
+            }
+            note = decorate_author_identity(extract_media_from_note(note))
         notes.append(note)
     
     from .context import get_dependent_context
@@ -2490,17 +2444,23 @@ def fetch_profile_data(hex_pubkey, relay_urls=None):
     if local_relay and local_relay not in effective_relays:
         effective_relays.append(local_relay)
 
-    # 2. Resolve local UserLinkDeck baseline if available
+    # 2. Resolve local UserLinkDeck baseline if available (strictly Secp256k1; no Ed25519 fallback)
     local_deck = None
     if hex_pubkey:
-        for deck in UserLinkDeck.objects.select_related("user").all():
-            if (
-                (deck.nostr_pubkey and deck.nostr_pubkey.lower() == str(hex_pubkey).lower())
-                or did_to_pubkey(deck.user.username) == hex_pubkey
-                or deck.user.username == hex_pubkey
-            ):
-                local_deck = deck
-                break
+        clean_hex = str(hex_pubkey).strip().lower()
+        local_deck = (
+            UserLinkDeck.objects.filter(nostr_pubkey__iexact=clean_hex)
+            .select_related("user")
+            .first()
+        )
+        if local_deck is None:
+            local_deck = (
+                UserLinkDeck.objects.filter(
+                    user__username__in=[clean_hex, f"did:iyou:0x{clean_hex}"]
+                )
+                .select_related("user")
+                .first()
+            )
 
     profile = {
         "posts": [],
@@ -2536,19 +2496,21 @@ def fetch_profile_data(hex_pubkey, relay_urls=None):
             content = {}
 
         if content:
-            name = content.get("display_name") or content.get("name", "")
-            if name or not profile.get("name"):
-                profile["name"] = name or profile.get("name", "")
-                profile["display_name"] = content.get("display_name") or name or profile.get("display_name", "")
-            if content.get("about"):
+            # UserLinkDeck overrides Kind 0 consistently; Kind 0 only fills blank fields.
+            k0_name = content.get("display_name") or content.get("name", "")
+            if k0_name and not profile.get("name"):
+                profile["name"] = k0_name
+            if (content.get("display_name") or k0_name) and not profile.get("display_name"):
+                profile["display_name"] = content.get("display_name") or k0_name
+            if content.get("about") and not profile.get("about"):
                 profile["about"] = content.get("about")
-            if content.get("picture"):
+            if content.get("picture") and not profile.get("picture"):
                 profile["picture"] = sanitize_media_url(content.get("picture"))
-            if content.get("banner"):
+            if content.get("banner") and not profile.get("banner"):
                 profile["banner"] = sanitize_media_url(content.get("banner"))
-            if content.get("nip05"):
+            if content.get("nip05") and not profile.get("nip05"):
                 profile["nip05"] = content.get("nip05")
-            if content.get("lud16"):
+            if content.get("lud16") and not profile.get("lud16"):
                 profile["lud16"] = content.get("lud16")
 
     # 4. Query authored posts (Kind 1, 1063, 30023)
@@ -2665,15 +2627,20 @@ def _extract_nip94_tags(tags):
 
 
 def resolve_author_did(hex_pubkey):
-    """Resolve a Nostr hex pubkey to a registered sovereign User DID, or return empty string."""
-    if not hex_pubkey:
+    """Resolve a Secp256k1 Nostr hex pubkey to a registered sovereign User DID."""
+    pk = (hex_pubkey or "").strip().lower()
+    if not pk or not re.fullmatch(r"[0-9a-f]{64}", pk):
         return ""
     try:
-        from django.contrib.auth import get_user_model
-        UserModel = get_user_model()
-        for u in UserModel.objects.filter(username__startswith="did:").only("username").iterator():
-            if did_to_pubkey(u.username) == hex_pubkey:
-                return u.username
+        identity = resolve_author_identity(pk)
+        if identity.get("did"):
+            return identity["did"]
+        deck = UserLinkDeck.objects.filter(nostr_pubkey__iexact=pk).select_related("user").first()
+        if deck is not None and deck.user_id:
+            return deck.user.username or ""
+        coincident = UserModel.objects.filter(username=f"did:iyou:0x{pk}").values_list("username", flat=True).first()
+        if coincident:
+            return coincident
     except Exception:
         pass
     return ""
@@ -4508,7 +4475,7 @@ class NotificationsView(LoginRequiredMixin, TemplateView):
         relays = get_relays_for_request(self.request)
 
         context["user_pubkey"] = user_pubkey
-        context["user_npub"] = did_to_npub(self.request.user.username) if user_pubkey else ""
+        context["user_npub"] = hex_to_npub(user_pubkey) if user_pubkey else ""
         context["relays_json"] = json.dumps(relays)
         context["relays"] = relays
 
@@ -4561,7 +4528,7 @@ class GalleryView(TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        user_pubkey = did_to_pubkey(self.request.user.username) if self.request.user.is_authenticated else ""
+        user_pubkey = get_effective_user_pubkey(self.request) if self.request.user.is_authenticated else ""
         relays = get_relays_for_request(self.request)
         context["user_pubkey"] = user_pubkey
 
@@ -4736,8 +4703,6 @@ class BookmarksView(LoginRequiredMixin, TemplateView):
         # hydrating the shell. Purely additive upsert — the local DB remains the
         # authoritative source for the saved set and the user's own list.
         user_hex = user_pubkey
-        if not user_hex:
-            user_hex = did_to_pubkey(getattr(self.request.user, "username", "")) or ""
         if re.fullmatch(r"[0-9a-f]{64}", user_hex):
             try:
                 k10004_events = relay_req(
@@ -4991,8 +4956,9 @@ class ProfileView(TemplateView):
 
         is_iyou_native = bool(
             is_owner
+            or (hex_pubkey and hex_pubkey in get_ecosystem_pubkeys())
             or (owner_deck and getattr(owner_deck, "handle", None))
-            or UserLinkDeck.objects.filter(user__username=hex_pubkey).exists()
+            or (hex_pubkey and UserLinkDeck.objects.filter(user__username=hex_pubkey).exists())
         )
         context["is_iyou_native"] = is_iyou_native
         deck_items = (
@@ -5127,23 +5093,21 @@ class LinkDeckView(TemplateView):
                 raise Http404("Unknown handle.")
             owner_did = target_deck.user.username
 
-        # Prefer the deck's real secp256k1 key (custodial or enclave-synced) over
-        # the DID-derived placeholder so /@<handle> links to the same npub wall
-        # that the unified /profile/<npub>/ page resolves.
+        # Strictly use verified Secp256k1 key (UserLinkDeck.nostr_pubkey or direct 64-hex/did:iyou:0x).
+        # Never derive a Nostr pubkey from Ed25519 did:key:z6Mk... bytes (RFC-007 §2.2).
         hex_pubkey = ""
-        if target_deck is not None and re.fullmatch(r"[0-9a-fA-F]{64}", (target_deck.nostr_pubkey or "")):
+        if target_deck is not None and re.fullmatch(r"[0-9a-fA-F]{64}", (target_deck.nostr_pubkey or "").strip()):
             hex_pubkey = target_deck.nostr_pubkey.strip().lower()
         if not hex_pubkey:
-            hex_pubkey = did_to_pubkey(owner_did)
+            hex_pubkey = _did_author_key_for_relays(owner_did)
         relays = request.session.get("relays", DEFAULT_RELAYS)
         profile = fetch_profile_data(hex_pubkey, relay_urls=relays) if hex_pubkey else {}
-        # Hybrid resolution: a claimed deck's locally stored display name and
-        # avatar are authoritative when a Kind 0 event is missing or partial.
+        # Hybrid resolution: a claimed deck's locally stored metadata overrides Kind 0 consistently.
         if target_deck is not None:
-            profile["display_name"] = profile.get("display_name") or target_deck.display_name or target_deck.handle or ""
-            profile["name"] = profile.get("name") or profile["display_name"]
-            profile["picture"] = profile.get("picture") or target_deck.avatar_url or ""
-            profile["nip05"] = profile.get("nip05") or target_deck.nip05 or f"{target_deck.handle}@iyou.me"
+            profile["display_name"] = target_deck.display_name or profile.get("display_name") or target_deck.handle or ""
+            profile["name"] = target_deck.display_name or profile.get("name") or profile["display_name"]
+            profile["picture"] = target_deck.avatar_url or profile.get("picture") or ""
+            profile["nip05"] = target_deck.nip05 or profile.get("nip05") or f"{target_deck.handle}@iyou.me"
             items = list(UserLinkItem.objects.filter(user=target_deck.user, is_active=True))
         else:
             items = []
@@ -5193,7 +5157,11 @@ class LinkDeckView(TemplateView):
             "feed_url": (
                 f"/profile/{hex_to_npub(hex_pubkey)}/"
                 if hex_pubkey and hex_to_npub(hex_pubkey)
-                else (f"/profile/{owner_did}/" if owner_did else "/feed")
+                else (
+                    f"/profile/{target_deck.handle}/"
+                    if target_deck and target_deck.handle
+                    else (f"/profile/{owner_did}/" if owner_did else "/feed")
+                )
             ),
             "user_pubkey": (
                 get_effective_user_pubkey(request)
@@ -5466,17 +5434,19 @@ def did_to_npub(did):
 
 
 def _resolve_deck_pubkey(deck):
-    """Resolve a UserLinkDeck to its 64-char lowercase Secp256k1 Nostr pubkey hex."""
+    """Resolve a UserLinkDeck to its verified 64-char lowercase Secp256k1 Nostr pubkey hex.
+
+    Per RFC-007 §2.2, never falls back to Ed25519 ``did:key:z6Mk...`` bytes in NIP-05.
+    """
     if not deck:
         return None
     raw_pk = (deck.nostr_pubkey or "").strip().lower()
     if re.fullmatch(r"[0-9a-f]{64}", raw_pk):
         return raw_pk
-    username = (deck.user.username if deck.user else "") or ""
-    if re.fullmatch(r"[0-9a-fA-F]{64}", username):
-        return username.lower()
-    if username.startswith("did:"):
-        return did_to_pubkey(username)
+    if raw_pk.startswith("npub1"):
+        decoded = npub_to_hex(raw_pk)
+        if decoded and re.fullmatch(r"[0-9a-f]{64}", decoded.lower()):
+            return decoded.lower()
     return None
 
 

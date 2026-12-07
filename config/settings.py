@@ -358,6 +358,10 @@ XMPP_PASSWORD = env.str("XMPP_PASSWORD", default="")
 # Sovereign Messenger Satellite Origin (iyou_chat Phase 3B)
 IYOU_CHAT_ORIGIN = env("IYOU_CHAT_ORIGIN", default="http://127.0.0.1:8017" if DEBUG else "https://chat.iyou.me")
 
+# RFC-007: Fail-open iyou_link directory hydration (GET /api/deck/by-did/<did>/)
+IYOU_LINK_BASE_URL = env.str("IYOU_LINK_BASE_URL", default="https://link.iyou.me")
+IYOU_LINK_BY_DID_ENABLED = env.bool("IYOU_LINK_BY_DID_ENABLED", default=True)
+
 # User infrastructure level: "1" = Managed (cluster), "2" = Sovereign (local enclave)
 WUN_USER_LEVEL = env.str("WUN_USER_LEVEL", default="2")
 

@@ -2,7 +2,7 @@
 <div class="flex items-start gap-3.5 sm:gap-4 relative group {% if is_ancestor %}pb-6{% endif %}" 
      data-note-card-id="{{ note.id }}" 
      data-author-pubkey="{{ note.pubkey }}"
-     data-is-iyou="{% if note.is_iyou_native or note.is_iyou_circle %}true{% else %}false{% endif %}"
+     data-is-iyou="{% if note.is_ecosystem_member or note.is_iyou_native or note.is_iyou_circle %}true{% else %}false{% endif %}"
      {% if note.filter_status and note.filter_status.status == 'BLOCKED' %}data-is-blocked="true"{% endif %}
      {% if note.has_content_warning %}data-has-cw="true" data-has-content-warning="true"{% endif %}
      data-lang="{{ note.lang|default:'en' }}">
@@ -21,7 +21,7 @@
            onerror="this.onerror=null;this.src='{% static 'img/mesh_avatar_default.svg' %}';"
            class="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 bg-slate-800 hover:ring-2 hover:ring-violet-400 transition shrink-0 aspect-square" />
     </a>
-    {% elif note.is_iyou_native %}
+    {% elif note.is_ecosystem_member or note.is_iyou_native %}
     <a href="{% if note.author_url %}{{ note.author_url }}{% else %}{% url 'profile' npub=note.npub %}{% endif %}">
       <img src="{% static 'img/iyou_symbol.png' %}" alt="iyou Sovereign Peer"
            class="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 bg-violet-950 p-1 hover:ring-2 hover:ring-violet-400 transition shrink-0 aspect-square" />
@@ -77,7 +77,7 @@
           </span>
         {% endif %}
         <span class="author-badge-slot" data-author-slot="{{ note.pubkey }}"></span>
-        {% if note.is_iyou_native %}
+        {% if note.is_ecosystem_member or note.is_iyou_native %}
         <span class="px-1.5 py-0.2 rounded bg-violet-100 dark:bg-violet-950/80 text-violet-700 dark:text-violet-300 border border-violet-300 dark:border-violet-700/60 text-[10px] font-mono font-semibold" title="Native Sovereign Peer">
           ⚡ iyou
         </span>
@@ -135,7 +135,7 @@
             {% if user.is_authenticated %}
             <button type="button" 
                     data-follow-target="{{ note.pubkey }}"
-                    data-follow-petname="{{ note.author_name|default:'' }}"
+                    data-follow-petname="{% firstof note.author_display_name note.author_name '' %}"
                     data-follow-menu="true"
                     class="w-full text-left px-3 py-2 text-slate-700 dark:text-slate-200 hover:bg-violet-50 dark:hover:bg-violet-950/50 hover:text-violet-600 dark:hover:text-violet-400 flex items-center gap-2">
               <span class="btn-spinner hidden animate-spin">⏳</span>
@@ -159,7 +159,7 @@
             <button type="button" class="w-full text-left px-3 py-2 text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-950/50 hover:text-amber-600 dark:hover:text-amber-400 flex items-center gap-2" onclick="nominatePostOfTheDay('{{ note.id }}', '{{ note.pubkey }}')">
               🏆 Post of the Day
             </button>
-            <button type="button" class="w-full text-left px-3 py-2 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 hover:text-emerald-600 dark:hover:text-emerald-400 flex items-center gap-2" onclick="setEnclavePetname('{{ note.pubkey }}', '{{ note.author_name|default:''|escapejs }}')">
+            <button type="button" class="w-full text-left px-3 py-2 text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 hover:text-emerald-600 dark:hover:text-emerald-400 flex items-center gap-2" onclick="setEnclavePetname('{{ note.pubkey }}', '{% firstof note.author_display_name note.author_name '' as petname_label %}{{ petname_label|escapejs }}')">
               🛡️ Set Enclave Petname
             </button>
             <div class="border-t border-slate-100 dark:border-slate-800 my-1"></div>
@@ -173,11 +173,13 @@
             <button type="button" class="w-full text-left px-3 py-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2" onclick="hideNote('{{ note.id }}')">
               🙈 {% trans "Hide this Note" %}
             </button>
-            <button type="button" class="w-full text-left px-3 py-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2" onclick="muteAuthor('{{ note.pubkey }}', '{{ note.author_name|default:note.npub|escapejs }}')">
-              🔇 {% trans "Mute @" %}{{ note.author_name|default:note.npub|truncatechars:12 }}
+            {% firstof note.author_display_name note.author_name note.npub "" as mod_author_label %}
+            {% firstof note.author_handle note.author_display_name note.author_name note.npub "" as mod_handle_label %}
+            <button type="button" class="w-full text-left px-3 py-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2" onclick="muteAuthor('{{ note.pubkey }}', '{{ mod_author_label|escapejs }}')">
+              🔇 {% trans "Mute @" %}{{ mod_handle_label|truncatechars:16 }}
             </button>
-            <button type="button" class="w-full text-left px-3 py-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2" onclick="blockAuthor('{{ note.pubkey }}', '{{ note.author_name|default:note.npub|escapejs }}')">
-              🚫 {% trans "Block @" %}{{ note.author_name|default:note.npub|truncatechars:12 }}
+            <button type="button" class="w-full text-left px-3 py-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2" onclick="blockAuthor('{{ note.pubkey }}', '{{ mod_author_label|escapejs }}')">
+              🚫 {% trans "Block @" %}{{ mod_handle_label|truncatechars:16 }}
             </button>
             <div class="border-t border-slate-100 dark:border-slate-800 my-1"></div>
             <button type="button" class="w-full text-left px-3 py-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2" onclick="openReportModal('{{ note.id }}', '{{ note.pubkey }}')">

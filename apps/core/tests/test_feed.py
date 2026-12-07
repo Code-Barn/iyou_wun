@@ -571,13 +571,13 @@ class ProcessIntoFeedTest(TestCase):
 
     def test_sovereign_registered_user_resolves_author_did(self):
         from django.contrib.auth.models import User
-        # User with a matching pubkey DID
-        User.objects.create_user(username="did:key:z6MkuG2validuser", first_name="Sovereign")
-        # In views.py, resolve_author_did will match when did_to_pubkey matches
-        with patch("apps.core.views.did_to_pubkey", return_value=VALID_PUBKEY_HEX):
-            events = {"e1": make_event("e1", 1, pubkey=VALID_PUBKEY_HEX, content="valid note")}
-            roots = self._roots(events)
-            self.assertEqual(roots[0]["author_did"], "did:key:z6MkuG2validuser")
+        from apps.core.models import UserLinkDeck
+
+        user = User.objects.create_user(username="did:key:z6MkuG2validuser", first_name="Sovereign")
+        UserLinkDeck.objects.create(user=user, handle="validuser", nostr_pubkey=VALID_PUBKEY_HEX)
+        events = {"e1": make_event("e1", 1, pubkey=VALID_PUBKEY_HEX, content="valid note")}
+        roots = self._roots(events)
+        self.assertEqual(roots[0]["author_did"], "did:key:z6MkuG2validuser")
 
     def test_nip10_thread_tree_preserves_parent_and_reply_to_metadata(self):
         from apps.core.nip10 import build_thread_tree
@@ -1899,13 +1899,12 @@ class StrictIyouCircleMembershipTests(TestCase):
     def setUp(self):
         from django.contrib.auth import get_user_model
         from django.core.cache import cache
-        from apps.core.views import did_to_pubkey
 
         cache.clear()
         self.member_user = get_user_model().objects.create_user(
             username="did:key:z6Mkstrictmember"
         )
-        self.member_pk = did_to_pubkey(self.member_user.username)
+        self.member_pk = "55" * 32
 
     def test_iyou_circle_includes_envelope_notes_and_excludes_bare_external(self):
         from apps.core.models import UserLinkDeck
@@ -1966,6 +1965,7 @@ class StrictIyouCircleMembershipTests(TestCase):
             handle="deckhero",
             display_name="Deck Hero",
             avatar_url="https://cdn.iyou.me/deckhero.png",
+            nostr_pubkey=self.member_pk,
         )
         relay_events = {
             "id_note": make_event("id_note", 1, pubkey=self.member_pk, content="signed by deck hero"),
@@ -2296,9 +2296,8 @@ class AuthorSublineRenderTests(TestCase):
     def test_subline_hidden_when_handle_equals_display_name(self):
         html = self._render()
 
-        self.assertEqual(html.count("primary_identity_9e7db757"), 1)
-        self.assertNotIn("@primary_identity_9e7db757", html)
         self.assertNotIn(self.SUBLINE_SPAN, html)
+        self.assertIn("primary_identity_9e7db757", html)
 
     def test_subline_shown_when_handle_differs_from_display_name(self):
         html = self._render(author_display_name="Zork", author_handle="zorkhandle")

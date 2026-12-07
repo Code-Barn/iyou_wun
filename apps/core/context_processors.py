@@ -65,19 +65,27 @@ def user_identity(request):
         context["user_account_tier"] = ""
         context["user_did"] = ""
         context["user_pubkey"] = ""
+        context["user_npub"] = ""
+        context["user_handle"] = ""
+        context["user_nip05"] = ""
         context["is_custodial"] = False
+        context["enclave_profile_slug"] = ""
+        context["enclave_protocol_identifiers"] = []
         return context
     from .views import hex_to_npub
     from .models import UserLinkDeck
 
     deck = UserLinkDeck.objects.filter(user=request.user).first()
-    avatar_url = deck.avatar_url if (deck and deck.avatar_url) else ""
-    handle = ""
-    if deck and deck.handle:
-        handle = f"@{deck.handle.lstrip('@')}"
+    session = request.session if hasattr(request, "session") else {}
+    avatar_url = (deck.avatar_url if (deck and deck.avatar_url) else "") or str(session.get("user_avatar_url") or "")
+    session_handle = str(session.get("user_handle") or "").strip().lstrip("@")
+    raw_deck_handle = deck.handle.lstrip("@") if (deck and deck.handle) else ""
+    effective_handle = raw_deck_handle or session_handle
+    handle = f"@{effective_handle}" if effective_handle else ""
+    user_nip05 = (deck.nip05 if (deck and deck.nip05) else "") or str(session.get("user_nip05") or "")
 
-    persona_name = request.session.get("active_persona_name", "")
-    level = request.session.get("active_persona_level", 1)
+    persona_name = session.get("active_persona_name", "")
+    level = session.get("active_persona_level", session.get("derivation_level", 1))
     try:
         level = int(level)
     except (TypeError, ValueError):
@@ -94,15 +102,17 @@ def user_identity(request):
 
     if deck and deck.display_name:
         display_name = deck.display_name
-    elif deck and deck.handle:
-        display_name = deck.handle.lstrip("@")
+    elif effective_handle:
+        display_name = effective_handle
+    elif session.get("user_display_name"):
+        display_name = str(session.get("user_display_name"))
     elif persona_name:
         display_name = persona_name
     else:
         display_name = ""
 
     session_did = (
-        request.session.get("custodial_did")
+        session.get("user_did") or session.get("custodial_did")
         if hasattr(request, "session")
         else None
     )
@@ -141,8 +151,8 @@ def user_identity(request):
             pubkey = get_custodial_pubkey(request.user)
     npub = hex_to_npub(pubkey) if pubkey else ""
     legacy_handle = ""
-    if deck and deck.handle:
-        legacy_handle = deck.handle.lstrip("@")
+    if effective_handle:
+        legacy_handle = effective_handle
     elif request.user.username and not request.user.username.startswith("did:"):
         legacy_handle = request.user.username
 
@@ -157,6 +167,30 @@ def user_identity(request):
         user_profile_url = reverse("profile", kwargs={"npub": profile_target}) if profile_target else "/dashboard"
     except Exception:
         user_profile_url = f"/profile/{profile_target}/" if profile_target else "/dashboard"
+
+    enclave_profile_slug = legacy_handle or user_did
+    if npub:
+        enclave_protocol_identifiers = [
+            {
+                "id": "nostr",
+                "label": "Nostr (npub)",
+                "value": npub,
+                "copyable": True,
+                "status": "synced",
+                "hint": "",
+            }
+        ]
+    else:
+        enclave_protocol_identifiers = [
+            {
+                "id": "nostr",
+                "label": "Nostr (npub)",
+                "value": "",
+                "copyable": False,
+                "status": "unlinked",
+                "hint": "Connect iyou_home to sync Nostr key",
+            }
+        ]
 
     context.update(
         user_display_label=display_label,
@@ -173,8 +207,11 @@ def user_identity(request):
         user_pubkey_hex=pubkey,
         user_npub=npub,
         user_handle=legacy_handle,
+        user_nip05=user_nip05,
         user_profile_url=user_profile_url,
         user_avatar_url=avatar_url,
+        enclave_profile_slug=enclave_profile_slug,
+        enclave_protocol_identifiers=enclave_protocol_identifiers,
         is_dependent=dep_ctx["is_dependent"],
         dependent_bracket=dep_ctx["bracket"],
         wot_distance_limit=limit,

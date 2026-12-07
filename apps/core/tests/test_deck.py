@@ -31,7 +31,7 @@ from apps.core.views import (
     HandleValidationError,
     claim_handle,
     did_to_npub,
-    did_to_pubkey,
+    hex_to_npub,
 )
 from .helpers import make_event
 
@@ -221,7 +221,9 @@ class DeckRoutingTests(TestCase):
         self.assertContains(response, "No links on this deck yet")
 
     def test_profile_hero_enrichment_from_kind0(self):
-        hex_pubkey = did_to_pubkey(self.alice.username)
+        hex_pubkey = "aa" * 32
+        self.alice_deck.nostr_pubkey = hex_pubkey
+        self.alice_deck.save(update_fields=["nostr_pubkey"])
         profile_event = make_event(
             "p1", 0, pubkey=hex_pubkey,
             content=json.dumps({"display_name": "Alice Sovereign", "picture": "https://cdn.example.com/a.png"}),
@@ -318,9 +320,12 @@ class ProfileDeckChipsTests(TestCase):
 
     def test_profile_shows_outbound_deck_button(self):
         user = User.objects.create_user(username=self.CHIP_DID_WITH_DECK)
-        claim_handle(user, "chips")
+        pk = "33" * 32
+        deck = claim_handle(user, "chips")
+        deck.nostr_pubkey = pk
+        deck.save(update_fields=["nostr_pubkey"])
         with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get(self._profile_url_for(user))
+            response = self.client.get(reverse("profile", kwargs={"npub": hex_to_npub(pk)}))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "View Official Link Deck")
         self.assertContains(response, "https://link.iyou.me/@chips")
@@ -491,11 +496,13 @@ class VerifiedBadgeRenderingTests(TestCase):
 
     def test_profile_hero_renders_verified_badge(self):
         owner = User.objects.create_user(username="did:key:z6MkhaXgBZDvB9gBADGE")
+        pk = "44" * 32
         deck = claim_handle(owner, "profbadge")
+        deck.nostr_pubkey = pk
         deck.is_verified = True
         deck.verified_source_url = "https://x.com/profbadge"
         deck.save()
-        npub = did_to_npub(owner.username)
+        npub = hex_to_npub(pk)
         with patch("apps.core.views.relay_req", return_value={}):
             response = self.client.get(reverse("profile", kwargs={"npub": npub}))
         self.assertEqual(response.status_code, 200)

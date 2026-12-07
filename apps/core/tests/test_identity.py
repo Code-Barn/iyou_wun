@@ -70,7 +70,7 @@ class ResolveAuthorIdentityTests(TestCase):
             DID_DERIVED_DID, "primary_identity_9e7db757", display_name="", nostr_pubkey=ENCLAVE_PUBKEY
         )
 
-        identity = resolve_author_identity(DID_DERIVED_PUBKEY)
+        identity = resolve_author_identity(ENCLAVE_PUBKEY)
 
         # Mirrors ProfileView's `display_name or handle` name resolution
         # (apps/core/views.py) so a card and a profile agree.
@@ -84,37 +84,37 @@ class ResolveAuthorIdentityTests(TestCase):
             DID_DERIVED_DID, "primary_identity_9e7db757", display_name="Zork", nostr_pubkey=ENCLAVE_PUBKEY
         )
 
-        identity = resolve_author_identity(DID_DERIVED_PUBKEY)
+        identity = resolve_author_identity(ENCLAVE_PUBKEY)
 
         self.assertEqual(identity["display_name"], "Zork")
         self.assertEqual(identity["display_name"], deck.display_name)
         self.assertEqual(identity["handle"], "primary_identity_9e7db757")
 
-    def test_did_derived_key_resolves_despite_differing_enclave_pubkey(self):
-        """The regression: deck.nostr_pubkey is non-blank, so the old
-        blank-only scan skipped it and cards fell back to a raw npub."""
-        _, deck = make_user_with_deck(
+    def test_ed25519_did_bytes_never_resolve_as_nostr_pubkey(self):
+        """RFC-007 §2.2: Ed25519 did:key bytes must never alias a Nostr deck."""
+        make_user_with_deck(
             DID_DERIVED_DID, "primary_identity_9e7db757", nostr_pubkey=ENCLAVE_PUBKEY
         )
-        self.assertNotEqual(deck.nostr_pubkey, DID_DERIVED_PUBKEY)
 
         identity = resolve_author_identity(DID_DERIVED_PUBKEY)
 
-        self.assertEqual(identity["did"], DID_DERIVED_DID)
-        self.assertEqual(identity["display_name"], "primary_identity_9e7db757")
+        self.assertEqual(identity["did"], "")
+        self.assertEqual(identity["display_name"], "")
+        self.assertFalse(identity["is_member"])
 
-    def test_enclave_pubkey_still_resolves_to_same_deck(self):
+    def test_enclave_pubkey_resolves_to_deck(self):
         make_user_with_deck(DID_DERIVED_DID, "primary_identity_9e7db757", nostr_pubkey=ENCLAVE_PUBKEY)
 
-        for pk in (DID_DERIVED_PUBKEY, ENCLAVE_PUBKEY):
-            with self.subTest(pubkey=pk):
-                self.assertEqual(resolve_author_identity(pk)["did"], DID_DERIVED_DID)
+        self.assertEqual(resolve_author_identity(ENCLAVE_PUBKEY)["did"], DID_DERIVED_DID)
 
-    def test_ecosystem_membership_follows_did_derived_key(self):
+    def test_ecosystem_membership_tracks_secp256k1_nostr_pubkey_only(self):
         make_user_with_deck(DID_DERIVED_DID, "primary_identity_9e7db757", nostr_pubkey=ENCLAVE_PUBKEY)
 
-        self.assertIn(DID_DERIVED_PUBKEY, get_ecosystem_pubkeys(force_refresh=True))
-        self.assertTrue(resolve_author_identity(DID_DERIVED_PUBKEY)["is_member"])
+        keys = get_ecosystem_pubkeys(force_refresh=True)
+        self.assertIn(ENCLAVE_PUBKEY, keys)
+        self.assertNotIn(DID_DERIVED_PUBKEY, keys)
+        self.assertTrue(resolve_author_identity(ENCLAVE_PUBKEY)["is_member"])
+        self.assertFalse(resolve_author_identity(DID_DERIVED_PUBKEY)["is_member"])
 
     def test_unknown_pubkey_stays_blank(self):
         identity = resolve_author_identity("ab" * 32)
@@ -140,22 +140,22 @@ class DecorateAuthorIdentityTests(TestCase):
             "content": "zork",
         }
 
-    def test_note_signed_by_did_key_renders_handle_not_npub(self):
+    def test_note_signed_by_secp256k1_key_renders_handle_not_npub(self):
         make_user_with_deck(DID_DERIVED_DID, "primary_identity_9e7db757", nostr_pubkey=ENCLAVE_PUBKEY)
 
-        note = decorate_author_identity(self._note(DID_DERIVED_PUBKEY))
+        note = decorate_author_identity(self._note(ENCLAVE_PUBKEY))
 
         self.assertEqual(note["author_display_name"], "primary_identity_9e7db757")
         self.assertEqual(note["author_handle"], "primary_identity_9e7db757")
-        # Handles are display sub-labels only; all author clicks go to the
-        # unified Profile & Wall at /profile/<npub>/.
-        self.assertEqual(note["author_url"], f"/profile/{hex_to_npub(DID_DERIVED_PUBKEY)}/")
+        self.assertEqual(note["author_url"], f"/profile/{hex_to_npub(ENCLAVE_PUBKEY)}/")
         self.assertNotIn("npub1", note["author_display_name"])
 
-    def test_unknown_author_falls_back_to_short_hex_not_npub(self):
-        note = decorate_author_identity(self._note("cd" * 32))
+    def test_unknown_author_falls_back_to_canonical_short_npub(self):
+        unknown_pk = "cd" * 32
+        unknown_npub = hex_to_npub(unknown_pk)
+        note = decorate_author_identity(self._note(unknown_pk))
 
-        self.assertEqual(note["author_display_name"], "cdcdcdcd…")
+        self.assertEqual(note["author_display_name"], f"{unknown_npub[:10]}…{unknown_npub[-4:]}")
         self.assertEqual(note["author_handle"], "")
         self.assertTrue(note["author_url"].startswith("/profile/npub1"))
 
@@ -168,7 +168,7 @@ class DecorateAuthorIdentityTests(TestCase):
 
     def test_registered_deck_name_overrides_relay_kind0_name(self):
         make_user_with_deck(DID_DERIVED_DID, "primary_identity_9e7db757", display_name="Zork", nostr_pubkey=ENCLAVE_PUBKEY)
-        note = self._note(DID_DERIVED_PUBKEY)
+        note = self._note(ENCLAVE_PUBKEY)
         note["author_name"] = "Impostor Relay Name"
 
         note = decorate_author_identity(note)
@@ -219,7 +219,8 @@ class SyncKeysCacheInvalidationTests(TestCase):
 
         self.assertEqual(_find_user_by_pubkey._cache, {})
         # Re-resolves from the DB, not from a memoized stale entry.
-        self.assertEqual(_find_user_by_pubkey(DID_DERIVED_PUBKEY).username, DID_DERIVED_DID)
+        self.assertEqual(_find_user_by_pubkey(ENCLAVE_PUBKEY).username, DID_DERIVED_DID)
+        self.assertIsNone(_find_user_by_pubkey(DID_DERIVED_PUBKEY))
 
     def test_unchanged_key_still_invalidates_its_own_entry(self):
         with patch("apps.core.identity._cache_active", return_value=True):
@@ -408,21 +409,22 @@ class InclusiveAuthorCandidateTests(TestCase):
 
         return _resolve_profile_candidates(identifier)
 
-    def test_keyless_ed25519_deck_keeps_its_did_derived_candidate(self):
-        """The regression: a deck with no nostr_pubkey must still query its DID key."""
+    def test_keyless_ed25519_deck_does_not_emit_ed25519_candidate(self):
+        """RFC-007 §2.2: A keyless did:key deck must never emit Ed25519 bytes as a Nostr candidate."""
         self._deck(self.ED25519_DID, "enclave_legacy", nostr_pubkey="")
 
-        _carried, _user, _deck, hex_pubkey, candidates = self._resolve("enclave_legacy")
+        _carried, _user, owner_deck, hex_pubkey, candidates = self._resolve("enclave_legacy")
 
-        self.assertIn(self.ED25519_DERIVED, candidates)
-        self.assertEqual(hex_pubkey, self.ED25519_DERIVED)
+        self.assertIsNotNone(owner_deck)
+        self.assertEqual(candidates, [])
+        self.assertEqual(hex_pubkey, "")
 
-    def test_both_identities_are_queried_with_deck_key_first(self):
+    def test_synced_ed25519_deck_queries_secp256k1_key_only(self):
         self._deck(self.ED25519_DID, "dual_key", nostr_pubkey=self.DECK_KEY)
 
         _carried, _user, _deck, hex_pubkey, candidates = self._resolve("dual_key")
 
-        self.assertEqual(candidates, [self.DECK_KEY, self.ED25519_DERIVED])
+        self.assertEqual(candidates, [self.DECK_KEY])
         self.assertEqual(hex_pubkey, self.DECK_KEY)
 
     def test_candidates_are_deduplicated(self):
@@ -433,12 +435,12 @@ class InclusiveAuthorCandidateTests(TestCase):
 
         self.assertEqual(candidates, [self.DECK_KEY])
 
-    def test_did_branch_also_returns_both_identities(self):
+    def test_did_branch_returns_only_secp256k1_deck_key(self):
         self._deck(self.ED25519_DID, "didbranch", nostr_pubkey=self.DECK_KEY)
 
         _carried, _user, _deck, _hex_pubkey, candidates = self._resolve(self.ED25519_DID)
 
-        self.assertEqual(candidates, [self.DECK_KEY, self.ED25519_DERIVED])
+        self.assertEqual(candidates, [self.DECK_KEY])
 
     def test_hex_branch_includes_its_own_key(self):
         unknown_hex = "7" * 64
@@ -449,14 +451,14 @@ class InclusiveAuthorCandidateTests(TestCase):
         self.assertEqual(hex_pubkey, unknown_hex)
         self.assertEqual(candidates, [unknown_hex])
 
-    def test_hex_branch_matching_a_deck_returns_both_identities(self):
-        """A hex identifier that resolves to a user still unions in that user's keys."""
+    def test_hex_branch_matching_a_deck_excludes_ed25519_bytes(self):
+        """A synced hex identifier resolves to the deck's Secp256k1 key without Ed25519 bytes."""
         self._deck(self.ED25519_DID, "hexbranch", nostr_pubkey=self.DECK_KEY)
 
         _carried, _user, _deck, _hex_pubkey, candidates = self._resolve(self.DECK_KEY)
 
         self.assertIn(self.DECK_KEY, candidates)
-        self.assertIn(self.ED25519_DERIVED, candidates)
+        self.assertNotIn(self.ED25519_DERIVED, candidates)
 
     def test_malformed_deck_key_is_not_padded_into_a_candidate(self):
         self._deck("did:iyou:0x" + "9" * 64, "badkey", nostr_pubkey="3b665cc76c15")

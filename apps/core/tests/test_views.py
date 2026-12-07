@@ -2703,7 +2703,6 @@ class FeedModernizationAndExternalAttributionTest(TestCase):
         with patch("apps.core.views.relay_req") as mock_relay:
             mock_relay.side_effect = [
                 {},  # NIP-53 live-rooms probe (Kind 30311) => no rooms
-                {},  # Phase 6 outbox probe (Kind 10002 relay-list aggregation)
                 {"root": root_event},
                 {},
                 {"rep": reply_event},
@@ -3022,6 +3021,7 @@ class NIP05EndpointTests(TestCase):
             user=user,
             handle="alice",
             display_name="Alice Sovereign",
+            nostr_pubkey=pubkey_hex,
             is_public=True,
         )
 
@@ -3055,7 +3055,12 @@ class NIP05EndpointTests(TestCase):
         user = User.objects.create_user(
             username="3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
         )
-        UserLinkDeck.objects.create(user=user, handle="audrey", is_public=True)
+        UserLinkDeck.objects.create(
+            user=user,
+            handle="audrey",
+            nostr_pubkey="3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+            is_public=True,
+        )
 
         response = self.client.get("/.well-known/nostr.json")
         self.assertEqual(response.status_code, 200)
@@ -3916,23 +3921,23 @@ class Phase36NIP05EndpointTest(TestCase):
 
     def test_nip05_well_known_resolves_claimed_handle(self):
         """Test that GET /.well-known/nostr.json?name=testuser returns proper JSON mapping."""
-        # Patch did_to_pubkey to return a known pubkey
-        with patch("apps.core.views.did_to_pubkey", return_value="abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"):
-            response = self.client.get("/.well-known/nostr.json", {"name": "testuser"})
-            
-            self.assertEqual(response.status_code, 200)
-            data = response.json()
-            
-            # Check JSON structure
-            self.assertIn("names", data)
-            self.assertIn("relays", data)
-            
-            # Check handle mapping
-            self.assertIn("testuser", data["names"])
-            self.assertEqual(data["names"]["testuser"], "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890")
-            
-            # Check CORS header
-            self.assertEqual(response["Access-Control-Allow-Origin"], "*")
+        self.deck.nostr_pubkey = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+        self.deck.save(update_fields=["nostr_pubkey"])
+        response = self.client.get("/.well-known/nostr.json", {"name": "testuser"})
+        
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        
+        # Check JSON structure
+        self.assertIn("names", data)
+        self.assertIn("relays", data)
+        
+        # Check handle mapping
+        self.assertIn("testuser", data["names"])
+        self.assertEqual(data["names"]["testuser"], "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890")
+        
+        # Check CORS header
+        self.assertEqual(response["Access-Control-Allow-Origin"], "*")
 
     def test_nip05_well_known_returns_empty_for_missing_handle(self):
         """Test that non-existent handles return empty names dict."""
@@ -3953,33 +3958,31 @@ class Phase36NIP05EndpointTest(TestCase):
 
     def test_nip05_well_known_resolves_discriminator_format(self):
         """Test that NIP-05 handles with discriminator format (handle_disc) are resolved correctly."""
-        # Create a deck with discriminator
+        disc_pk = "dd" * 32
         user2 = User.objects.create_user(username="did:test:discuser")
         UserLinkDeck.objects.create(
             user=user2,
             handle="discuser",
             discriminator=2,
+            nostr_pubkey=disc_pk,
             is_public=True
         )
         
-        # Patch did_to_pubkey to return a known pubkey
-        with patch("apps.core.views.did_to_pubkey", return_value="discpubkey1234567890abcdef1234567890abcdef1234567890abcdef1234567890"):
-            # Test lookup with discriminator format (handle_disc)
-            response = self.client.get("/.well-known/nostr.json", {"name": "discuser_2"})
-            
-            self.assertEqual(response.status_code, 200)
-            data = response.json()
-            
-            # Check JSON structure
-            self.assertIn("names", data)
-            self.assertIn("relays", data)
-            
-            # Check handle with discriminator mapping
-            self.assertIn("discuser_2", data["names"])
-            self.assertEqual(data["names"]["discuser_2"], "discpubkey1234567890abcdef1234567890abcdef1234567890abcdef1234567890")
-            
-            # Check CORS header
-            self.assertEqual(response["Access-Control-Allow-Origin"], "*")
+        response = self.client.get("/.well-known/nostr.json", {"name": "discuser_2"})
+        
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        
+        # Check JSON structure
+        self.assertIn("names", data)
+        self.assertIn("relays", data)
+        
+        # Check handle with discriminator mapping
+        self.assertIn("discuser_2", data["names"])
+        self.assertEqual(data["names"]["discuser_2"], disc_pk)
+        
+        # Check CORS header
+        self.assertEqual(response["Access-Control-Allow-Origin"], "*")
 
 
 class Phase36ProfileNotesAPITest(TestCase):
@@ -4028,7 +4031,7 @@ class Phase36ProfileNotesAPITest(TestCase):
                 
                 self.assertEqual(filter_obj.get("limit"), 25)
                 self.assertEqual(filter_obj.get("until"), 1234567890)
-                self.assertEqual(filter_obj.get("kinds"), [1, 6, 30023])
+                self.assertEqual(filter_obj.get("kinds"), [1, 6, 1063, 30023])
                 self.assertIn(test_pubkey, filter_obj.get("authors", []))
 
 
@@ -4266,7 +4269,7 @@ class Secp256k1PubkeyIngestionTests(TestCase):
 
         first_call_args = mock_relay_req.call_args_list[0]
         filter_obj = first_call_args[0][0] if first_call_args and first_call_args[0] else {}
-        self.assertEqual(filter_obj.get("kinds"), [1, 6, 30023])
+        self.assertEqual(filter_obj.get("kinds"), [1, 6, 1063, 30023])
         authors = set(filter_obj.get("authors", []))
         self.assertIn(self.SYNCPK, authors)
         self.assertIn(pk, authors)
@@ -4302,7 +4305,7 @@ class Secp256k1PubkeyIngestionTests(TestCase):
 
         first_call_args = mock_relay_req.call_args_list[0]
         filter_obj = first_call_args[0][0] if first_call_args and first_call_args[0] else {}
-        self.assertEqual(filter_obj.get("kinds"), [1, 6, 30023])
+        self.assertEqual(filter_obj.get("kinds"), [1, 6, 1063, 30023])
         authors = set(filter_obj.get("authors", []))
         self.assertIn(target_pk, authors)
         self.assertTrue(all(len(a) == 64 and all(c in "0123456789abcdef" for c in a) for a in authors))

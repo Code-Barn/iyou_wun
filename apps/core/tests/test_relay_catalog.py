@@ -188,7 +188,15 @@ class SeedDevIdentityCommandTests(TestCase):
         self.assertFalse(UserLinkDeck.objects.filter(handle="dcbyers13").exists())
 
     def test_seeded_handle_resolves_through_the_profile_resolver(self):
-        call_command("seed_dev_identity", "--did", self.OTHER_DID, verbosity=0)
+        seeded_pk = "ab" * 32
+        call_command(
+            "seed_dev_identity",
+            "--did",
+            self.OTHER_DID,
+            "--nostr-pubkey",
+            seeded_pk,
+            verbosity=0,
+        )
 
         from apps.core.views import _resolve_profile_candidates
 
@@ -198,10 +206,8 @@ class SeedDevIdentityCommandTests(TestCase):
 
         self.assertEqual(carried, "handle")
         self.assertIsNotNone(owner_deck)
-        # Inclusive resolution: the DID-derived author candidate keeps the
-        # enclave-transition notes reachable for a keyless deck.
-        self.assertTrue(candidates)
-        self.assertEqual(hex_pubkey, candidates[0])
+        self.assertEqual(candidates, [seeded_pk])
+        self.assertEqual(hex_pubkey, seeded_pk)
 
 
 class DisabledRelayIsolationTests(TestCase):

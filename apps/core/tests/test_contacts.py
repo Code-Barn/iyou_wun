@@ -23,7 +23,6 @@ from django.urls import reverse
 from apps.core.models import UserLinkDeck
 from apps.core.views import (
     claim_handle,
-    did_to_npub,
     did_to_pubkey,
     hex_to_npub,
     npub_to_hex,
@@ -35,8 +34,11 @@ class ContactManagerProfileTests(TestCase):
     def setUp(self):
         self.target_user = User.objects.create_user(username="did:key:z6Mktargetcontact1")
         self.viewer_user = User.objects.create_user(username="did:key:z6Mkviewercontact2")
-        self.target_hex = did_to_pubkey(self.target_user.username)
-        self.target_npub = did_to_npub(self.target_user.username)
+        self.target_hex = "11" * 32
+        self.target_npub = hex_to_npub(self.target_hex)
+        deck = claim_handle(self.target_user, "targetcontact")
+        deck.nostr_pubkey = self.target_hex
+        deck.save(update_fields=["nostr_pubkey"])
 
     def _get_profile(self, npub_str):
         with patch("apps.core.views.relay_req", return_value={}):
@@ -80,8 +82,10 @@ class ContactManagerDeckTests(TestCase):
     def setUp(self):
         self.deck_owner = User.objects.create_user(username="did:key:z6Mkdeckowner1")
         self.viewer = User.objects.create_user(username="did:key:z6Mkdeckviewer2")
+        self.owner_hex = "22" * 32
         self.deck = claim_handle(self.deck_owner, "deckfriend")
-        self.owner_hex = did_to_pubkey(self.deck_owner.username)
+        self.deck.nostr_pubkey = self.owner_hex
+        self.deck.save(update_fields=["nostr_pubkey"])
 
     def _get_deck(self, url):
         with patch("apps.core.views.relay_req", return_value={}):

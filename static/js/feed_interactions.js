@@ -1324,9 +1324,21 @@
             authorUrl = routingId ? "/profile/" + encodeURIComponent(routingId) + "/" : "#";
         }
 
-        // Display-only fallback. Never used for routing.
-        var displayNpub = note.npub || (pubkey ? pubkey.substring(0, 12) + "..." : "Anonymous");
-        var npub = displayNpub;
+        // Canonical truncated npub fallback (npub1xxxx…yyyy), matching Python identity.py.
+        function formatShortNpub(rawNpub, rawPubkey) {
+            var n = String(rawNpub || "").trim();
+            if (n.indexOf("npub1") === 0 && n.length > 16) {
+                return n.substring(0, 10) + "\u2026" + n.slice(-4);
+            }
+            if (n) return n;
+            var pk = String(rawPubkey || "").trim().toLowerCase();
+            if (pk.length > 12) {
+                return pk.substring(0, 8) + "\u2026" + pk.slice(-4);
+            }
+            return pk || "npub1\u2026";
+        }
+        var displayNpub = formatShortNpub(note.npub, pubkey);
+        var npub = note.npub || displayNpub;
         var authorName = note.author_display_name || note.display_name || note.author_name || note.profile_name || note.name || displayNpub;
         // Strict de-duplication, mirroring the guard in
         // templates/includes/_thread_post.html: the subline is dropped unless
@@ -1404,7 +1416,7 @@
             }
         }
 
-        var isNativePeer = !!(note.is_iyou_native || note.is_sovereign);
+        var isNativePeer = !!(note.is_ecosystem_member || note.is_iyou_native);
         var avatarUrl = resolveAvatarUrl(note);
         var avatarClasses = isNativePeer
             ? "w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700 bg-violet-950 p-1 hover:ring-2 hover:ring-violet-400 transition aspect-square"
@@ -1412,10 +1424,11 @@
         var avatarAlt = authorAvatar ? authorName : (isNativePeer ? "iyou Sovereign Peer" : "Mesh Peer");
         var avatarHtml = '<img src="' + escapeAttr(avatarUrl) + '" alt="' + escapeAttr(avatarAlt) + '" class="' + avatarClasses + '" onerror="this.onerror=null;this.src=\'/static/img/mesh_avatar_default.svg\';" />';
 
-        var nip05Badge = nip05 ?
-            '<span class="inline-flex items-center gap-1 text-[11px] font-mono text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800/60" title="' + escapeAttr(nip05) + '"><svg class="w-3 h-3 text-violet-500" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M6.267 3.455a3.066 3.066 0 001.745-.723 3.066 3.066 0 013.976 0 3.066 3.066 0 012.812 2.812c.051.643.304 1.254.723 1.745a3.066 3.066 0 010 3.976 3.066 3.066 0 01-.723 1.745 3.066 3.066 0 01-2.812 2.812 3.066 3.066 0 00-1.745.723 3.066 3.066 0 01-3.976 0 3.066 3.066 0 00-1.745-.723 3.066 3.066 0 01-2.812-2.812 3.066 3.066 0 00-.723-1.745 3.066 3.066 0 010-3.976 3.066 3.066 0 00.723-1.745 3.066 3.066 0 012.812-2.812zm7.44 5.252a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"></path></svg>' + escapeHtml(nip05) + '</span>' :
-            (authorDid ? '<span class="font-mono text-[10px] text-slate-400 dark:text-slate-500 truncate max-w-[120px]" title="' + escapeAttr(authorDid) + '">' + escapeHtml(authorDid.substring(0, 14) + "...") + '</span>' :
-            '<span class="font-mono text-[10px] text-slate-400 dark:text-slate-500" title="' + escapeAttr(npub) + '">' + escapeHtml(npub.substring(0, 12) + "...") + '</span>');
+        var nip05Badge = isNativePeer
+            ? '<span class="px-1.5 py-0.2 rounded bg-violet-100 dark:bg-violet-950/80 text-violet-700 dark:text-violet-300 border border-violet-300 dark:border-violet-700/60 text-[10px] font-mono font-semibold" title="Native Sovereign Peer">⚡ iyou</span>'
+            : (nip05
+                ? '<span class="inline-flex items-center gap-1 text-[11px] font-mono text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40 px-1.5 py-0.5 rounded border border-violet-200 dark:border-violet-800/60" title="' + escapeAttr(nip05) + '"><svg class="w-3 h-3 text-violet-500" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M6.267 3.455a3.066 3.066 0 001.745-.723 3.066 3.066 0 013.976 0 3.066 3.066 0 001.745.723 3.066 3.066 0 012.812 2.812c.051.643.304 1.254.723 1.745a3.066 3.066 0 010 3.976 3.066 3.066 0 01-.723 1.745 3.066 3.066 0 01-2.812 2.812 3.066 3.066 0 00-1.745.723 3.066 3.066 0 01-3.976 0 3.066 3.066 0 00-1.745-.723 3.066 3.066 0 01-2.812-2.812 3.066 3.066 0 00-.723-1.745 3.066 3.066 0 010-3.976 3.066 3.066 0 00.723-1.745 3.066 3.066 0 012.812-2.812zm7.44 5.252a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"></path></svg>' + escapeHtml(nip05) + '</span>'
+                : '');
 
         var sovereignBadge = (note.kind === 1063 && note.is_sovereign) ?
             '<span class="bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-mono px-1.5 py-0.2 rounded border border-amber-300 dark:border-amber-700">Sovereign</span>' : "";
@@ -1631,8 +1644,8 @@
             '<button type="button" class="w-full text-left px-3 py-1.5 text-slate-500 hover:text-slate-800 dark:hover:text-slate-300 flex items-center gap-2" onclick="copyNotePermalink(\'' + escapeAttr(noteId) + '\')">🔗 Copy Event ID / Link</button>' +
             '<div class="border-t border-slate-100 dark:border-slate-800 my-1"></div>' +
             '<button type="button" class="w-full text-left px-3 py-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2" onclick="hideNote(\'' + escapeAttr(noteId) + '\')">🙈 Hide this Note</button>' +
-            '<button type="button" class="w-full text-left px-3 py-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2" onclick="muteAuthor(\'' + escapeAttr(pubkey) + '\', \'' + escapeAttr(authorName || npub || '') + '\')">🔇 Mute @' + escapeHtml((authorName || npub || '').slice(0, 12)) + '</button>' +
-            '<button type="button" class="w-full text-left px-3 py-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2" onclick="blockAuthor(\'' + escapeAttr(pubkey) + '\', \'' + escapeAttr(authorName || npub || '') + '\')">🚫 Block @' + escapeHtml((authorName || npub || '').slice(0, 12)) + '</button>' +
+            '<button type="button" class="w-full text-left px-3 py-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2" onclick="muteAuthor(\'' + escapeAttr(pubkey) + '\', \'' + escapeAttr(authorName || displayNpub) + '\')">🔇 Mute @' + escapeHtml((authorHandle || authorName || displayNpub).slice(0, 16)) + '</button>' +
+            '<button type="button" class="w-full text-left px-3 py-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2" onclick="blockAuthor(\'' + escapeAttr(pubkey) + '\', \'' + escapeAttr(authorName || displayNpub) + '\')">🚫 Block @' + escapeHtml((authorHandle || authorName || displayNpub).slice(0, 16)) + '</button>' +
             '<div class="border-t border-slate-100 dark:border-slate-800 my-1"></div>' +
             '<button type="button" class="w-full text-left px-3 py-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2" onclick="openReportModal(\'' + escapeAttr(noteId) + '\', \'' + escapeAttr(pubkey) + '\')">🚩 Report / Flag Note</button>' +
             '</div></div></div></div>' +
@@ -1915,24 +1928,43 @@
         const isDevMode = new URLSearchParams(window.location.search).get("dev") === "1" || window.DEV_DIAGNOSTIC_MODE;
         const hasIyouTag = Array.isArray(note.tags) && note.tags.some(t => t[0] === "t" && (t[1] || "").toLowerCase() === "iyou");
         const isIyouClient = Array.isArray(note.tags) && note.tags.some(t => t[0] === "client" && (t[1] || "").toLowerCase() === "iyou");
-        const isEcosystem = note.is_iyou_native || note.is_sovereign || note.author_did || note.is_iyou_circle ||
+        const isEcosystem = note.is_ecosystem_member || note.is_iyou_native || note.is_sovereign || note.author_did || note.is_iyou_circle ||
             isEcosystemEnvelope(note) || isKnownIyouAuthor(note) ||
             (window.IYOU_ECOSYSTEM_KEYS && window.IYOU_ECOSYSTEM_KEYS.includes(note.pubkey_hex));
 
         const matchesIyou = hasIyouTag || isIyouClient || isEcosystem;
 
         // Profile pages hydrate a single author through /api/profile/<pk>/notes/.
-        // That endpoint is already author-scoped, so the active-circle gate must
-        // not drop the very notes it just fetched — otherwise an untagged author
-        // renders an empty panel behind a "Posts (0)" tab. Match on the profile
-        // target carried by the panel's data-identifier, not on a blanket bypass.
+        // Check the full normalized data-author-candidates list (plus data-identifier)
+        // so notes from the profile owner's Secp256k1 key are never dropped by the
+        // active circle filter on their own profile page.
         const isProfileView = /^\/(profile|u)\//.test(window.location.pathname);
         const profileTarget = isProfileView
             ? String((container.getAttribute && container.getAttribute('data-identifier')) || '').toLowerCase()
             : '';
+        let authorCandidates = [];
+        if (isProfileView && container.getAttribute) {
+            const rawCandidates = container.getAttribute('data-author-candidates');
+            if (rawCandidates) {
+                try {
+                    const parsed = JSON.parse(rawCandidates);
+                    if (Array.isArray(parsed)) {
+                        authorCandidates = parsed
+                            .map(function (c) { return String(c || '').trim().toLowerCase(); })
+                            .filter(Boolean);
+                    }
+                } catch (e) { /* ignore malformed candidate JSON */ }
+            }
+            if (profileTarget && !authorCandidates.includes(profileTarget)) {
+                authorCandidates.push(profileTarget);
+            }
+        }
         const noteAuthorKey = String(note.pubkey_hex || note.pubkey || '').toLowerCase();
         const noteAuthorDid = String(note.author_did || '').toLowerCase();
-        const isProfileAuthor = isProfileView && !!profileTarget && (noteAuthorKey === profileTarget || noteAuthorDid === profileTarget);
+        const isProfileAuthor = isProfileView && (
+            (noteAuthorKey && authorCandidates.includes(noteAuthorKey)) ||
+            (!!profileTarget && (noteAuthorKey === profileTarget || noteAuthorDid === profileTarget))
+        );
         const isCivicProposal = note.kind === 30023 || note.kind === "30023";
 
         if (!isDevMode && activeCircle === 'iyou' && !matchesIyou && !isProfileAuthor && !isCivicProposal) {

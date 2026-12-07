@@ -111,15 +111,41 @@ class MyOIDCAuthenticationBackend(OIDCAuthenticationBackend):
         claims = claims if isinstance(claims, dict) else {}
         subject = str(claims.get("sub") or getattr(user, "username", "") or "")
         is_web = subject.startswith("did:web:")
+        is_key = subject.startswith("did:key:")
         tier = claims.get("account_tier") or ("managed_free" if is_web else "sovereign")
-        if subject.startswith("did:key:") and (not tier or tier in {"managed_free", "none"}):
+        if is_key and (not tier or tier in {"managed_free", "none"}):
             tier = "sovereign"
         session["account_tier"] = tier
         session["did_method"] = claims.get("did_method") or ("web" if is_web else "key")
+        if subject:
+            session["user_did"] = subject
         custodial_did = claims.get("custodial_did") or (subject if is_web else "")
         if custodial_did:
             session["custodial_did"] = custodial_did
-        session.modified = True
+
+        raw_deriv = claims.get("derivation_level")
+        deriv_level = None
+        if raw_deriv is not None and not isinstance(raw_deriv, bool):
+            try:
+                parsed = int(raw_deriv)
+                if parsed >= 1:
+                    deriv_level = parsed
+            except (TypeError, ValueError):
+                deriv_level = None
+        if deriv_level is None and is_key:
+            deriv_level = 1
+        session["derivation_level"] = deriv_level
+        if deriv_level is not None and not session.get("active_persona_level"):
+            session["active_persona_level"] = deriv_level
+
+        claim_nostr_pk = str(
+            claims.get("nostr_pubkey_hex") or claims.get("nostr_pubkey") or ""
+        ).strip().lower()
+        if re.fullmatch(r"[0-9a-f]{64}", claim_nostr_pk):
+            session["nostr_pubkey_hex"] = claim_nostr_pk
+
+        if hasattr(session, "modified"):
+            session.modified = True
 
         if is_web or str(tier).lower() in {"managed_free", "managed_premium", "l1", "custodial", "tier1"}:
             try:
@@ -301,7 +327,8 @@ class MyOIDCAuthenticationBackend(OIDCAuthenticationBackend):
                 "contacts": pending_contacts,
                 "bookmarks": pending_bookmarks,
             }
-            session.modified = True
+            if hasattr(session, "modified"):
+                session.modified = True
 
     def _sync_user_deck(self, user, claims=None):
         if not user or user.is_anonymous:
@@ -344,6 +371,23 @@ class MyOIDCAuthenticationBackend(OIDCAuthenticationBackend):
             if update_fields:
                 update_fields.append("updated_at")
                 deck.save(update_fields=update_fields)
+
+        # RFC-007 §4.1: Fail-open iyou_link directory hydration on login.
+        try:
+            from .identity import hydrate_deck_from_link
+
+            sub = ""
+            if claims and isinstance(claims, dict):
+                sub = str(claims.get("sub") or "").strip()
+            did = sub or str(getattr(user, "username", "") or "").strip()
+            if did:
+                hydrate_deck_from_link(
+                    did,
+                    deck=deck,
+                    request=getattr(self, "request", None),
+                )
+        except Exception as exc:
+            logger.debug("iyou_link login hydration skipped: %s", exc)
 
     def get_username(self, claims):
         return claims.get("sub")

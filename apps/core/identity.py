@@ -13,27 +13,190 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-"""Canonical Identity Translation Service for the iyou node.
+"""Canonical Identity Translation Service for the iyou node (RFC-007).
 
-Maps Nostr pubkey hexes onto the node's registered UserLinkDeck identities and
-defines the strict cryptographic membership set for the [ ⚡ iyou ] circle:
-a note belongs to the ecosystem iff its author pubkey is a registered local
-User account (DID-derived or raw hex). Hashtags never grant membership.
+Maps verified 64-char Secp256k1 Nostr pubkey hexes onto the node's registered
+UserLinkDeck identities and defines the strict cryptographic membership set for
+the [ ⚡ iyou ] circle. Per RFC-007 §2.2, Ed25519 ``did:key:z6Mk...`` bytes are
+NEVER derived into Nostr pubkeys.
 """
 
+import logging
+import os
 import re
+import time
+from urllib.parse import quote
 
+import requests
+from django.conf import settings
 from django.core.cache import cache
-from django.db import connections
+from django.db import IntegrityError, connections
 
-from .did_kit import did_to_pubkey_hex
 from .models import UserLinkDeck
+
+logger = logging.getLogger(__name__)
 
 CACHE_KEY_ECOSYSTEM_PUBKEYS = "wun_ecosystem_pubkeys_set"
 CACHE_KEY_IDENTITY_PREFIX = "wun_id_resolve_"
 CACHE_TTL = 300
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_LINK_BY_DID_TIMEOUT = 1.5
+
+
+def _parse_persona_level(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 1 else None
+
+
+def fetch_deck_by_did(did: str) -> dict:
+    """Fail-open GET ``{IYOU_LINK_BASE_URL}/api/deck/by-did/<did>/`` (1.5s timeout).
+
+    Returns a normalized dict with ``handle``, ``nip05``, ``display_name``,
+    ``avatar_url``, ``nostr_pubkey_hex`` (validated 64-hex or ""), and
+    ``persona_level`` (int >= 1 or None), or ``{}`` on disabled/404/timeout/error.
+    """
+    if not did or not isinstance(did, str):
+        return {}
+    clean_did = did.strip()
+    if not clean_did:
+        return {}
+    if not getattr(settings, "IYOU_LINK_BY_DID_ENABLED", True):
+        return {}
+
+    base_url = getattr(
+        settings,
+        "IYOU_LINK_BASE_URL",
+        os.getenv("IYOU_LINK_BASE_URL", "https://link.iyou.me"),
+    )
+    if not base_url:
+        return {}
+
+    url = f"{str(base_url).rstrip('/')}/api/deck/by-did/{quote(clean_did, safe=':')}/"
+    try:
+        response = requests.get(
+            url,
+            headers={"Accept": "application/json"},
+            timeout=_LINK_BY_DID_TIMEOUT,
+        )
+        if getattr(response, "status_code", None) != 200:
+            return {}
+        data = response.json()
+        if not isinstance(data, dict):
+            return {}
+    except Exception as exc:
+        logger.debug("iyou_link by-did lookup skipped for %s: %s", clean_did, exc)
+        return {}
+
+    raw_handle = data.get("handle")
+    handle = raw_handle.strip().lstrip("@").lower() if isinstance(raw_handle, str) and raw_handle.strip() else ""
+    raw_nip05 = data.get("nip05")
+    nip05 = raw_nip05.strip() if isinstance(raw_nip05, str) and raw_nip05.strip() else ""
+    raw_display = data.get("display_name")
+    display_name = raw_display.strip() if isinstance(raw_display, str) and raw_display.strip() else ""
+    raw_avatar = data.get("avatar_url")
+    avatar_url = raw_avatar.strip() if isinstance(raw_avatar, str) and raw_avatar.strip() else ""
+    raw_pk = str(data.get("nostr_pubkey_hex") or data.get("nostr_pubkey") or "").strip().lower()
+    nostr_pubkey_hex = raw_pk if _HEX64_RE.fullmatch(raw_pk) else ""
+    persona_level = _parse_persona_level(data.get("persona_level") or data.get("derivation_level"))
+
+    return {
+        "handle": handle,
+        "nip05": nip05,
+        "display_name": display_name,
+        "avatar_url": avatar_url,
+        "nostr_pubkey_hex": nostr_pubkey_hex,
+        "persona_level": persona_level,
+    }
+
+
+def hydrate_deck_from_link(did: str, deck=None, request=None) -> dict:
+    """Hydrate a local ``UserLinkDeck`` and/or Django session from ``iyou_link``.
+
+    Fail-open: network timeouts, non-200 responses, and DB handle collisions
+    never block login or page rendering.
+    """
+    info = fetch_deck_by_did(did)
+    now_ts = int(time.time())
+
+    if request is not None and hasattr(request, "session"):
+        session = request.session
+        if info:
+            if info["handle"]:
+                session["user_handle"] = info["handle"]
+            if info["nip05"]:
+                session["user_nip05"] = info["nip05"]
+            if info["display_name"]:
+                session["user_display_name"] = info["display_name"]
+            if info["avatar_url"]:
+                session["user_avatar_url"] = info["avatar_url"]
+            if info["persona_level"] is not None and not session.get("active_persona_level"):
+                session["active_persona_level"] = info["persona_level"]
+            if info["nostr_pubkey_hex"] and not _HEX64_RE.fullmatch(
+                str(session.get("nostr_pubkey_hex") or "").strip().lower()
+            ):
+                session["nostr_pubkey_hex"] = info["nostr_pubkey_hex"]
+        session["identity_hydrated_at"] = now_ts
+        if hasattr(session, "modified"):
+            session.modified = True
+
+    if not info or deck is None:
+        return info
+
+    update_fields = []
+    if info["nostr_pubkey_hex"] and not _HEX64_RE.fullmatch((deck.nostr_pubkey or "").strip().lower()):
+        deck.nostr_pubkey = info["nostr_pubkey_hex"]
+        update_fields.append("nostr_pubkey")
+    if info["nip05"] and not deck.nip05:
+        deck.nip05 = info["nip05"][:255]
+        update_fields.append("nip05")
+    if info["display_name"] and not deck.display_name:
+        deck.display_name = info["display_name"][:80]
+        update_fields.append("display_name")
+    if info["avatar_url"] and not deck.avatar_url:
+        deck.avatar_url = info["avatar_url"]
+        update_fields.append("avatar_url")
+
+    if update_fields:
+        update_fields.append("updated_at")
+        try:
+            deck.save(update_fields=update_fields)
+            if "nostr_pubkey" in update_fields:
+                invalidate_ecosystem_cache()
+                invalidate_author_identity(deck.nostr_pubkey)
+                try:
+                    from .views import _reset_find_user_by_pubkey_cache
+
+                    _reset_find_user_by_pubkey_cache()
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.debug("hydrate_deck_from_link save skipped: %s", exc)
+
+    if info["handle"]:
+        current_handle = (deck.handle or "").strip().lower()
+        username_prefix = (getattr(getattr(deck, "user", None), "username", "") or "")[:32].lower()
+        is_placeholder_handle = (
+            not current_handle
+            or current_handle.startswith(("did:", "web_"))
+            or current_handle == username_prefix
+        )
+        if is_placeholder_handle and current_handle != info["handle"][:32]:
+            try:
+                deck.handle = info["handle"][:32]
+                deck.save(update_fields=["handle", "updated_at"])
+            except IntegrityError:
+                deck.handle = current_handle
+            except Exception as exc:
+                deck.handle = current_handle
+                logger.debug("hydrate_deck_from_link handle update skipped: %s", exc)
+
+    return info
 
 
 def _cache_active() -> bool:
@@ -70,11 +233,11 @@ def _cache_delete(key):
 
 
 def get_ecosystem_pubkeys(force_refresh=False) -> set:
-    """Return the cached set of ecosystem pubkey hexes for this node.
+    """Return the cached set of ecosystem Secp256k1 pubkey hexes for this node.
 
-    Membership includes:
-    1. Direct Secp256k1 Nostr pubkeys registered on UserLinkDeck (nostr_pubkey)
-    2. Registered local auth accounts (User.username) resolved through did_to_pubkey_hex
+    Per RFC-007 §2.2, membership is built strictly from validated 64-char
+    lowercase Secp256k1 ``UserLinkDeck.nostr_pubkey`` records. Ed25519
+    ``did:key:z6Mk...`` bytes are never unioned into the Nostr pubkey set.
     """
     if not force_refresh:
         cached = _cache_get(CACHE_KEY_ECOSYSTEM_PUBKEYS)
@@ -82,7 +245,6 @@ def get_ecosystem_pubkeys(force_refresh=False) -> set:
             return set(cached)
     keys = set()
     try:
-        from django.contrib.auth import get_user_model
         from .models import UserLinkDeck
 
         for raw_pk in (
@@ -93,17 +255,6 @@ def get_ecosystem_pubkeys(force_refresh=False) -> set:
             clean = (raw_pk or "").strip().lower()
             if _HEX64_RE.fullmatch(clean):
                 keys.add(clean)
-
-        usernames = (
-            get_user_model()
-            .objects.exclude(username__isnull=True)
-            .exclude(username="")
-            .values_list("username", flat=True)
-        )
-        for username in usernames:
-            pk = did_to_pubkey_hex(username)
-            if pk:
-                keys.add(pk.lower())
     except Exception:
         keys = set()
     _cache_set(CACHE_KEY_ECOSYSTEM_PUBKEYS, keys)
@@ -123,12 +274,10 @@ def invalidate_author_identity(pubkey_hex) -> None:
 
 
 def _deck_for_pubkey(pk):
-    """Resolve the UserLinkDeck backing a pubkey via DID/hex/nostr_pubkey.
+    """Resolve the UserLinkDeck backing a verified 64-hex Secp256k1 pubkey.
 
-    A single account can sign with more than one key: the enclave-synced
-    ``deck.nostr_pubkey`` and the DID-derived key implied by ``deck.user.username``.
-    Both are treated as aliases for the same deck so a note signed by either key
-    renders the registered identity instead of a raw npub.
+    Per RFC-007 §2.2, never matches Ed25519 ``did:key:z6Mk...`` usernames via
+    ``did_to_pubkey``.
     """
     pk = (pk or "").strip().lower()
     if not pk:
@@ -137,13 +286,7 @@ def _deck_for_pubkey(pk):
     if deck is not None:
         return deck
     candidates = [pk, f"did:iyou:0x{pk}"]
-    deck = UserLinkDeck.objects.filter(user__username__in=candidates).select_related("user").first()
-    if deck is not None:
-        return deck
-    for d in UserLinkDeck.objects.select_related("user").iterator():
-        if did_to_pubkey_hex(d.user.username) == pk:
-            return d
-    return None
+    return UserLinkDeck.objects.filter(user__username__in=candidates).select_related("user").first()
 
 
 def resolve_author_identity(pubkey_hex) -> dict:
@@ -182,31 +325,43 @@ def resolve_author_identity(pubkey_hex) -> dict:
     return identity
 
 
-def npub_short(pubkey_hex, length: int = 8) -> str:
-    """Short display prefix for a pubkey hex (``3bf0c63f...``)."""
+def format_short_npub(npub: str = "", pubkey_hex: str = "") -> str:
+    """Canonical truncated npub fallback (``npub1xxxx…yyyy``) for unnamed authors."""
+    clean_npub = (npub or "").strip()
+    if clean_npub.startswith("npub1") and len(clean_npub) > 16:
+        return f"{clean_npub[:10]}…{clean_npub[-4:]}"
+    if clean_npub:
+        return clean_npub
     pk = (pubkey_hex or "").strip().lower()
-    if len(pk) > length:
-        return f"{pk[:length]}…"
+    if _HEX64_RE.fullmatch(pk):
+        try:
+            from .views import hex_to_npub
+
+            encoded = hex_to_npub(pk) or ""
+            if encoded.startswith("npub1") and len(encoded) > 16:
+                return f"{encoded[:10]}…{encoded[-4:]}"
+        except Exception:
+            pass
+    if len(pk) > 12:
+        return f"{pk[:8]}…{pk[-4:]}"
     return pk
+
+
+def npub_short(pubkey_hex, length: int = 8) -> str:
+    """Short display fallback for a pubkey hex (canonical truncated ``npub1…``)."""
+    return format_short_npub(pubkey_hex=pubkey_hex)
 
 
 def decorate_author_identity(note: dict) -> dict:
     """Attach canonical identity keys to a note dict (mutating, returns note).
 
-    Sets ``author_display_name``, ``author_handle``, ``is_ecosystem_member``,
-    ``author_avatar`` and ``author_url`` so every card (root, reply, quoted,
-    hero, ancestor) renders the node's registered identity.
+    Sets ``author_display_name``, ``author_name``, ``author_handle``,
+    ``author_did``, ``is_ecosystem_member``, ``is_iyou_native``,
+    ``author_avatar`` and ``author_url`` so every card (Feed SSR, Feed async,
+    Thread, Profile, quoted, hero, ancestor) renders one unified identity.
     """
-    pk = (note.get("pubkey") or "").strip().lower()
+    pk = (note.get("pubkey") or note.get("pubkey_hex") or "").strip().lower()
     identity = resolve_author_identity(pk)
-    existing_name = (note.get("author_name") or "").strip()
-    if existing_name in ("Primary Identity", "Primary Identity (L1)") or existing_name.startswith("did:"):
-        existing_name = ""
-    display_name = identity["display_name"] or (f"@{identity['handle']}" if identity["handle"] else "") or existing_name or npub_short(pk)
-    note["author_display_name"] = display_name
-    note["author_handle"] = identity["handle"] or ""
-    note["is_ecosystem_member"] = identity["is_member"]
-    note["author_avatar"] = identity["avatar_url"] or note.get("author_avatar") or ""
 
     # Every author click opens the unified Profile + Wall at /profile/<npub>/.
     # The handle remains a secondary display sub-label, never a route.
@@ -224,4 +379,21 @@ def decorate_author_identity(note: dict) -> dict:
         note["author_url"] = f"/profile/{npub}/"
     else:
         note["author_url"] = ""
+
+    existing_name = (note.get("author_name") or "").strip()
+    if existing_name in ("Primary Identity", "Primary Identity (L1)") or existing_name.startswith("did:"):
+        existing_name = ""
+    display_name = (
+        identity["display_name"]
+        or (f"@{identity['handle']}" if identity["handle"] else "")
+        or existing_name
+        or format_short_npub(npub, pk)
+    )
+    note["author_display_name"] = display_name
+    note["author_handle"] = identity["handle"] or ""
+    note["author_did"] = identity["did"] or note.get("author_did") or ""
+    note["is_ecosystem_member"] = bool(identity["is_member"])
+    note["is_iyou_native"] = bool(note.get("is_iyou_native") or identity["is_member"])
+    note["is_sovereign"] = bool(note.get("is_sovereign") or note["author_did"])
+    note["author_avatar"] = identity["avatar_url"] or note.get("author_avatar") or ""
     return note
