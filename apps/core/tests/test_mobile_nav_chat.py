@@ -40,7 +40,7 @@ class MobileNavChatAndNotificationCoordinationTests(TestCase):
         content = response.content.decode("utf-8")
 
         # 1. Dock embed is cache-busted, has data-mobile-bottom-offset="0px", and passes auth hint
-        self.assertIn("dock_embed.js?v=20261207", content)
+        self.assertIn("dock_embed.js?v=20261208", content)
         self.assertIn('data-mobile-bottom-offset="0px"', content)
         self.assertIn('data-user-authenticated="true"', content)
 
@@ -63,7 +63,7 @@ class MobileNavChatAndNotificationCoordinationTests(TestCase):
         from django.conf import settings
 
         src = (settings.BASE_DIR / "templates" / "link_deck.html").read_text()
-        self.assertIn("dock_embed.js?v=20261207", src)
+        self.assertIn("dock_embed.js?v=20261208", src)
         self.assertIn('data-mobile-bottom-offset="0px"', src)
         self.assertIn("data-user-authenticated=", src)
 
