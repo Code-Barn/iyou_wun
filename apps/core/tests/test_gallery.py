@@ -537,7 +537,7 @@ class GalleryCardModernizationAndAttributionTest(TestCase):
         # Canonical Identity Translation Service keys surface on the card.
         self.assertContains(resp, "CreatorPrime")
         self.assertContains(resp, "@creatorprime")
-        self.assertContains(resp, 'href="/@creatorprime"')
+        self.assertContains(resp, 'href="/profile/creatorprime/"')
 
 
 

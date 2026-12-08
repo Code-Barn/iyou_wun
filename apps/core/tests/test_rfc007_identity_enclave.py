@@ -127,10 +127,22 @@ class ZeroEd25519FallbackTests(TestCase):
 
     def test_link_deck_view_never_falls_back_to_ed25519_pubkey(self):
         with patch("apps.core.views.relay_req", return_value={}):
-            resp = self.client.get("/@sovereign_rfc7")
+            redirect_resp = self.client.get("/@sovereign_rfc7")
+            self.assertEqual(redirect_resp.status_code, 302)
+            self.assertEqual(redirect_resp["Location"], "/profile/sovereign_rfc7/")
+
+            json_resp = self.client.get("/@sovereign_rfc7?format=json")
+            self.assertEqual(json_resp.status_code, 200)
+            payload = json_resp.json()
+            self.assertEqual(payload["handle"], "sovereign_rfc7")
+            self.assertEqual(payload["profile_url"], "/profile/sovereign_rfc7/")
+            self.assertEqual(payload["link_deck_url"], "https://link.iyou.me/@sovereign_rfc7")
+            self.assertNotIn(ED25519_BYTES_HEX, json_resp.content.decode())
+            self.assertNotIn(ED25519_FAKE_NPUB, json_resp.content.decode())
+
+            resp = self.client.get("/@sovereign_rfc7", follow=True)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.context["hex_pubkey"], "")
-        self.assertEqual(resp.context["feed_url"], "/profile/sovereign_rfc7/")
         self.assertNotContains(resp, ED25519_FAKE_NPUB)
 
     def test_nip05_never_emits_ed25519_fallback_key(self):

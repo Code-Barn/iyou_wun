@@ -95,12 +95,12 @@
             <span class="text-slate-400">NIP-05:&nbsp;</span><span id="profileHandleNip05" class="text-violet-600 dark:text-violet-400">{% if deck.nip05 %}{{ deck.nip05 }}{% elif deck.handle %}{{ deck.handle }}@iyou.me{% else %}claim-handle@iyou.me{% endif %}</span>
           </div>
           <div class="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 truncate">
-            <span class="text-slate-400">Canonical:&nbsp;</span><a id="profileHandleUrl" href="/@{{ deck.handle|default:'' }}" class="text-violet-600 dark:text-violet-400 hover:underline">/@{{ deck.handle|default:'' }}</a>
+            <span class="text-slate-400">Canonical:&nbsp;</span><a id="profileHandleUrl" href="{{ iyou_link_base_url }}/@{{ deck.handle|default:'' }}" target="_blank" rel="noopener noreferrer" class="text-violet-600 dark:text-violet-400 hover:underline">{{ iyou_link_base_url }}/@{{ deck.handle|default:'' }}</a>
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <a id="profileHandleManageLink"
-             href="https://link.iyou.me/manager{% if deck and deck.handle %}?handle={{ deck.handle|urlencode }}{% endif %}"
+             href="{{ iyou_link_base_url }}/manager{% if deck and deck.handle %}?handle={{ deck.handle|urlencode }}{% endif %}"
              target="_blank" rel="noopener noreferrer"
              class="inline-flex items-center gap-1.5 px-3.5 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-mono font-semibold transition">
             <span>Claim / Manage @handle on iyou_link</span>
@@ -176,14 +176,11 @@
     </div>
 
     <!-- TAB 2: Link Deck Manager -->
-    <div id="tab-deck" class="tab-panel hidden p-5 sm:p-6 space-y-6">
-      <div class="w-full bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 shadow-sm border border-slate-200 dark:border-slate-800">
-        {% include "includes/_deck_manager.html" %}
-      </div>
+    <div id="tab-deck" class="tab-panel hidden p-5 sm:p-6">
       <div class="w-full bg-white dark:bg-slate-900 rounded-xl overflow-hidden shadow-sm border border-slate-200 dark:border-slate-800">
         <iframe id="link-deck-manager-iframe"
-                src="https://link.iyou.me/manager{% if deck and deck.handle %}?handle={{ deck.handle|urlencode }}{% endif %}"
-                class="w-full h-[850px] border-0"
+                src="{{ iyou_link_base_url }}/manager?embed=1{% if deck and deck.handle %}&handle={{ deck.handle|urlencode }}{% endif %}"
+                class="w-full min-h-[680px] h-[850px] border-0"
                 title="Sovereign Link Deck Manager">
         </iframe>
       </div>
@@ -701,15 +698,16 @@
     var nip05El = document.getElementById("profileHandleNip05");
     if (nip05El) nip05El.textContent = nip05;
 
+    var linkBaseUrl = "{{ iyou_link_base_url|default:'https://link.iyou.me'|escapejs }}";
     var urlEl = document.getElementById("profileHandleUrl");
     if (urlEl) {
-      urlEl.textContent = "/@" + handle;
-      urlEl.href = "/@" + handle;
+      urlEl.textContent = linkBaseUrl + "/@" + handle;
+      urlEl.href = linkBaseUrl + "/@" + handle;
     }
 
     var manageLinkEl = document.getElementById("profileHandleManageLink");
     if (manageLinkEl) {
-      manageLinkEl.href = "https://link.iyou.me/manager?handle=" + encodeURIComponent(handle);
+      manageLinkEl.href = linkBaseUrl + "/manager?handle=" + encodeURIComponent(handle);
     }
 
     var deckNip05El = document.getElementById("deckNip05Display");
@@ -725,7 +723,7 @@
 
     var iframeEl = document.getElementById("link-deck-manager-iframe");
     if (iframeEl && handleChanged) {
-      var nextSrc = "https://link.iyou.me/manager?handle=" + encodeURIComponent(handle);
+      var nextSrc = linkBaseUrl + "/manager?embed=1&handle=" + encodeURIComponent(handle);
       if (iframeEl.getAttribute("src") !== nextSrc && iframeEl.src !== nextSrc) {
         iframeEl.src = nextSrc;
       }
@@ -1648,9 +1646,7 @@
     loadFeedHygienePreferences();
     renderModerationRoster();
     updatePreview();
-    if (typeof initDeckManager === "function") { initDeckManager(); }
     setupBackupRestore();
   });
 </script>
-<script src="{% static 'js/link_deck_manager.js' %}"></script>
 {% endblock %}

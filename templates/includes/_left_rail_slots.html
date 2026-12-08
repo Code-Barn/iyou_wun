@@ -197,18 +197,14 @@
         {% if slot_style == "flyout" %}<span class="inline truncate">Bookmarks</span>{% else %}<span class="hidden xl:inline truncate">Bookmarks</span>{% endif %}
       </a>
     </li>
-    {# Sovereign Link Deck — always the /u/<did_key> route: `user_handle` may be #}
-    {# arbitrary case/length (hex nsecs, DIDs, dots...) and fails the strict #}
-    {# link_deck regex at reverse() → 500; the /@handle vanity remains reachable #}
-    {# from profiles and the deck manager. #}
+    {# Sovereign Link Deck — standalone card & manager live on iyou_link #}
     {% if user.is_authenticated or user_display_label %}
     <li>
-      <a href="{% url 'link_deck_did' did_key=current_session_did|default:user.username %}"
-         {% if request.resolver_match.url_name == 'link_deck' or request.resolver_match.url_name == 'link_deck_did' %}aria-current="page"{% endif %}
+      <a href="{{ iyou_link_base_url|default:'https://link.iyou.me' }}/{% if user_handle %}@{{ user_handle }}{% else %}manager{% endif %}"
+         target="_blank" rel="noopener noreferrer"
          title="Sovereign Link Deck"
          class="group relative flex items-center gap-3 rounded-lg py-2.5 min-h-[44px] transition-colors
-                {% if request.resolver_match.url_name == 'link_deck' or request.resolver_match.url_name == 'link_deck_did' %}bg-violet-600 text-white font-bold dark:bg-violet-500 dark:text-slate-950
-                {% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800/60{% endif %}
+                text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800/60
                 {% if slot_style == 'flyout' %}justify-start px-4{% else %}justify-center px-1 xl:justify-start xl:px-3{% endif %}">
         <svg class="w-5 h-5 shrink-0 stroke-current" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
         {% if slot_style == "flyout" %}<span class="inline truncate">Link Deck</span>{% else %}<span class="hidden xl:inline truncate">Link Deck</span>{% endif %}

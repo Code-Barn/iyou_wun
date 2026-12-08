@@ -1099,7 +1099,7 @@
             profList.className = "py-1";
             profiles.forEach((p) => {
                 const item = document.createElement("a");
-                item.href = p.url || `/@${p.handle}`;
+                item.href = p.url || `/profile/${p.handle}/`;
                 item.className = "flex items-center gap-2.5 px-3 py-2 hover:bg-violet-50 dark:hover:bg-slate-800/80 transition-colors";
                 
                 const initialChar = escapeHtml((p.display_name || p.handle || '?')[0].toUpperCase());

@@ -59,13 +59,16 @@ class MobileNavChatAndNotificationCoordinationTests(TestCase):
         self.assertIn("iyou:chat:unread_update", content)
         self.assertIn("mobile-chat-unread-pill", content)
 
-    def test_link_deck_template_dock_embed_offset_and_cache_buster(self):
+    def test_legacy_link_deck_template_removed_and_profile_uses_base_dock(self):
         from django.conf import settings
 
-        src = (settings.BASE_DIR / "templates" / "link_deck.html").read_text()
-        self.assertIn("dock_embed.js?v=20261208", src)
-        self.assertIn('data-mobile-bottom-offset="0px"', src)
-        self.assertIn("data-user-authenticated=", src)
+        self.assertFalse((settings.BASE_DIR / "templates" / "link_deck.html").exists())
+        profile_src = (settings.BASE_DIR / "templates" / "profile.html").read_text()
+        self.assertIn('{% extends "base.html" %}', profile_src)
+        base_src = (settings.BASE_DIR / "templates" / "base.html").read_text()
+        self.assertIn("dock_embed.js?v=20261208", base_src)
+        self.assertIn('data-mobile-bottom-offset="0px"', base_src)
+        self.assertIn("data-user-authenticated=", base_src)
 
     def test_mobile_css_only_hides_desktop_dock_bar_not_wrapper(self):
         import re

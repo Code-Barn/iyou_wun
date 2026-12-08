@@ -1,56 +1,6 @@
 {% load static %}
 <div class="space-y-4 font-mono text-xs select-none">
 
-  <!-- Link Deck Summary Card -->
-  <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
-    <div class="flex items-center justify-between">
-      <span class="text-[11px] font-bold text-slate-800 dark:text-slate-200 tracking-wider flex items-center gap-1.5">
-        <span class="w-2 h-2 rounded-full bg-violet-500 shrink-0"></span>
-        LINK DECK
-      </span>
-      <span class="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-600 dark:text-slate-400 font-bold">
-        {{ deck_items|length }} links
-      </span>
-    </div>
-
-    {% if deck_items %}
-    <div class="space-y-1.5">
-      {% for item in deck_items|slice:":4" %}
-      <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer"
-         class="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-violet-500 dark:hover:border-violet-500 transition min-w-0">
-        <span class="flex items-center gap-1.5 min-w-0">
-          <span class="shrink-0">{{ item.icon_emoji|default:"🔗" }}</span>
-          <span class="truncate text-slate-700 dark:text-slate-300">{{ item.title }}</span>
-          {% if item.is_ecosystem_link %}
-          <span class="shrink-0 text-[9px] uppercase bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-400 px-1 py-0.5 rounded-full border border-violet-200 dark:border-violet-800/60">mesh</span>
-          {% endif %}
-          {% if item.is_verified_claim %}
-          <span class="shrink-0 text-[9px] font-mono font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 px-1 py-0.5 rounded" title="Proof of ownership verified via iyou_idp">✓ Verified</span>
-          {% endif %}
-        </span>
-        <span class="shrink-0 text-slate-400">↗</span>
-      </a>
-      {% endfor %}
-      {% if deck_items|length > 4 %}
-      <div class="text-[10px] text-slate-400 text-center pt-1">+ {{ deck_items|length|add:"-4" }} more on the full deck</div>
-      {% endif %}
-    </div>
-    {% else %}
-    <div class="space-y-2">
-      <div class="rounded-lg p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-        <div class="flex items-center gap-1.5 flex-wrap">
-          <span class="text-[9px] uppercase tracking-wider font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded px-1.5 py-0.5">L1 Primary Identity</span>
-          <span class="text-[10px] text-slate-400">Self-sovereign on the mesh</span>
-        </div>
-        {% if profile.about %}
-        <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-1.5 line-clamp-3">{{ profile.about }}</p>
-        {% endif %}
-      </div>
-      <p class="text-[10px] text-slate-400 text-center">No public links in this deck yet.</p>
-    </div>
-    {% endif %}
-  </div>
-
   <!-- Mesh & Outbox Relays Card -->
   <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3">
     <div class="flex items-center justify-between">

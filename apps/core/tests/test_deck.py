@@ -33,7 +33,6 @@ from apps.core.views import (
     did_to_npub,
     hex_to_npub,
 )
-from .helpers import make_event
 
 
 def post_json(client, url, payload):
@@ -156,133 +155,138 @@ class DeckRoutingTests(TestCase):
         cls.alice_deck = claim_handle(cls.alice, "alice")
         cls.bob_deck = claim_handle(cls.bob, "alice")
 
-    def _get_with_relays_down(self, url):
+    def _get_with_relays_down(self, url, follow=False):
         with patch("apps.core.views.relay_req", return_value={}) as mock_relay:
-            response = self.client.get(url)
+            response = self.client.get(url, follow=follow)
         return response, mock_relay
 
     def test_at_handle_route_resolves(self):
         response, _ = self._get_with_relays_down("/@alice")
-        self.assertEqual(response.status_code, 200)
-        self.assertTemplateUsed(response, "link_deck.html")
-        self.assertContains(response, "@alice")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/profile/alice/")
+        followed, _ = self._get_with_relays_down("/@alice", follow=True)
+        self.assertEqual(followed.status_code, 200)
+        self.assertTemplateUsed(followed, "profile.html")
+        self.assertContains(followed, "@alice")
 
     def test_trailing_slash_tolerated(self):
         response, _ = self._get_with_relays_down("/@alice/")
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/profile/alice/")
 
     def test_discriminated_route_resolves(self):
         response, _ = self._get_with_relays_down("/@alice[1]")
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "@alice[1]")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(response["Location"], ("/profile/alice[1]/", "/profile/alice%5B1%5D/"))
+        followed, _ = self._get_with_relays_down("/@alice[1]", follow=True)
+        self.assertEqual(followed.status_code, 200)
+        self.assertTemplateUsed(followed, "profile.html")
+        self.assertEqual(followed.context["owner_deck"].pk, self.bob_deck.pk)
 
-    def test_unknown_discriminator_404(self):
+    def test_unknown_discriminator_redirects_to_profile(self):
         response, _ = self._get_with_relays_down("/@alice[10]")
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(response["Location"], ("/profile/alice[10]/", "/profile/alice%5B10%5D/"))
 
-    def test_unknown_handle_404(self):
+    def test_unknown_handle_redirects_to_profile(self):
         response, _ = self._get_with_relays_down("/@ghost")
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/profile/ghost/")
 
     def test_invalid_handle_not_routed(self):
         response = self.client.get("/@BadHandle")
         self.assertEqual(response.status_code, 404)
 
-    def test_did_fallback_redirects_to_canonical_301(self):
+    def test_did_fallback_redirects_to_profile_302(self):
         response = self.client.get(f"/u/{self.alice.username}/")
-        self.assertEqual(response.status_code, 301)
-        self.assertEqual(response["Location"], "/@alice")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/profile/alice/")
 
-    def test_did_fallback_redirects_discriminated_canonical(self):
+    def test_did_fallback_redirects_discriminated_profile_302(self):
         response = self.client.get(f"/u/{self.bob.username}/")
-        self.assertEqual(response.status_code, 301)
-        self.assertEqual(response["Location"], "/@alice[1]")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(response["Location"], ("/profile/alice[1]/", "/profile/alice%5B1%5D/"))
 
     def test_deck_routes_omit_floating_chat_dock_for_anonymous(self):
-        """Public /@handle/ pages must not mount the chat dock for logged-out visitors."""
+        """Redirected /@handle and /u/<did>/ profile pages omit chat dock for logged-out visitors."""
         for url in ("/@alice", f"/u/{self.deckless.username}/"):
             with self.subTest(url=url):
-                response, _ = self._get_with_relays_down(url)
+                response, _ = self._get_with_relays_down(url, follow=True)
                 self.assertEqual(response.status_code, 200)
                 self.assertNotContains(response, "dock_embed.js")
                 self.assertNotContains(response, "floating_chat.js")
 
     def test_deck_routes_mount_floating_chat_dock_for_authenticated(self):
         self.client.force_login(self.deckless)
-        response, _ = self._get_with_relays_down(f"/u/{self.deckless.username}/")
+        response, _ = self._get_with_relays_down(f"/u/{self.deckless.username}/", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "dock_embed.js")
         self.assertContains(response, "data-chat-origin")
 
-    def test_did_fallback_without_deck_renders_card(self):
+    def test_did_fallback_without_deck_redirects_to_did_profile(self):
         response, _ = self._get_with_relays_down(f"/u/{self.deckless.username}/")
-        self.assertEqual(response.status_code, 200)
-        self.assertTemplateUsed(response, "link_deck.html")
-        self.assertContains(response, "No links on this deck yet")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], f"/profile/{self.deckless.username}/")
+        followed, _ = self._get_with_relays_down(f"/u/{self.deckless.username}/", follow=True)
+        self.assertEqual(followed.status_code, 200)
+        self.assertTemplateUsed(followed, "profile.html")
 
-    def test_profile_hero_enrichment_from_kind0(self):
+    def test_profile_hero_enrichment_via_redirect(self):
         hex_pubkey = "aa" * 32
         self.alice_deck.nostr_pubkey = hex_pubkey
-        self.alice_deck.save(update_fields=["nostr_pubkey"])
-        profile_event = make_event(
-            "p1", 0, pubkey=hex_pubkey,
-            content=json.dumps({"display_name": "Alice Sovereign", "picture": "https://cdn.example.com/a.png"}),
-        )
-        with patch("apps.core.views.relay_req", return_value={"p1": profile_event}):
-            response = self.client.get("/@alice")
+        self.alice_deck.display_name = "Alice Sovereign"
+        self.alice_deck.save(update_fields=["nostr_pubkey", "display_name"])
+        with patch("apps.core.views.relay_req", return_value={}):
+            response = self.client.get("/@alice", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Alice Sovereign")
+        self.assertContains(response, 'id="profile-link-deck-iframe"')
 
     def test_link_deck_renders_message_button_for_authenticated_viewer(self):
-        # 1. Authenticated peer viewing alice's deck sees message button
+        # 1. Authenticated peer viewing alice's redirected profile sees message button
         self.client.force_login(self.bob)
-        response, _ = self._get_with_relays_down("/@alice")
+        response, _ = self._get_with_relays_down("/@alice", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "action-btn-direct-message")
         self.assertContains(response, "💬")
         self.assertContains(response, "Message")
 
-        # 2. Owner viewing own deck does not see message button
+        # 2. Owner viewing own profile does not see message button
         self.client.force_login(self.alice)
-        owner_response, _ = self._get_with_relays_down("/@alice")
+        owner_response, _ = self._get_with_relays_down("/@alice", follow=True)
         self.assertEqual(owner_response.status_code, 200)
         self.assertNotContains(owner_response, "action-btn-direct-message")
 
         # 3. Anonymous user does not see message button
         self.client.logout()
-        anon_response, _ = self._get_with_relays_down("/@alice")
+        anon_response, _ = self._get_with_relays_down("/@alice", follow=True)
         self.assertEqual(anon_response.status_code, 200)
         self.assertNotContains(anon_response, "action-btn-direct-message")
 
     def test_link_deck_json_content_negotiation_accept_header(self):
         deck = self.alice_deck
-        with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get(f"/@{deck.handle}", HTTP_ACCEPT="application/json")
+        response = self.client.get(f"/@{deck.handle}", HTTP_ACCEPT="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Content-Type"], "application/json")
         data = response.json()
-        self.assertEqual(data["did"], deck.user.username)
         self.assertEqual(data["handle"], deck.handle)
-        self.assertEqual(data["discriminator"], 0)
-        self.assertEqual(data["canonical_handle"], "@alice")
-        self.assertIn("items", data)
-        self.assertIn("profile", data)
+        self.assertEqual(data["profile_url"], "/profile/alice/")
+        self.assertEqual(data["link_deck_url"], "https://link.iyou.me/@alice")
         self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
 
     def test_link_deck_json_format_query_parameter(self):
         deck = self.alice_deck
-        with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get(f"/@{deck.handle}?format=json")
+        response = self.client.get(f"/@{deck.handle}?format=json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Content-Type"], "application/json")
         data = response.json()
         self.assertEqual(data["handle"], deck.handle)
-        self.assertEqual(data["did"], deck.user.username)
+        self.assertEqual(data["profile_url"], "/profile/alice/")
+        self.assertEqual(data["link_deck_url"], "https://link.iyou.me/@alice")
         self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
 
     def test_link_deck_json_returns_404_for_missing_handle(self):
-        with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get("/@nonexistentuser", HTTP_ACCEPT="application/json")
+        response = self.client.get("/@nonexistentuser", HTTP_ACCEPT="application/json")
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.headers["Content-Type"], "application/json")
         data = response.json()
@@ -292,12 +296,12 @@ class DeckRoutingTests(TestCase):
 
     def test_link_deck_json_content_negotiation_discriminated_handle(self):
         deck = self.bob_deck
-        with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get(f"/@{deck.handle}[1]", HTTP_ACCEPT="application/json")
+        response = self.client.get(f"/@{deck.handle}[1]", HTTP_ACCEPT="application/json")
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(data["canonical_handle"], "@alice[1]")
-        self.assertEqual(data["discriminator"], 1)
+        self.assertEqual(data["handle"], "alice[1]")
+        self.assertIn(data["profile_url"], ("/profile/alice[1]/", "/profile/alice%5B1%5D/"))
+        self.assertEqual(data["link_deck_url"], "https://link.iyou.me/@alice[1]")
 
 
 class DashboardDeckTabTests(TestCase):
@@ -306,8 +310,9 @@ class DashboardDeckTabTests(TestCase):
         self.client.force_login(user)
         with patch("apps.core.views.relay_req", return_value={}):
             response = self.client.get(reverse("dashboard"))
-        self.assertContains(response, "https://link.iyou.me/manager")
+        self.assertContains(response, "https://link.iyou.me/manager?embed=1")
         self.assertContains(response, 'title="Sovereign Link Deck Manager"')
+        self.assertNotContains(response, "link_deck_manager.js")
 
 
 class ProfileDeckChipsTests(TestCase):
@@ -318,7 +323,7 @@ class ProfileDeckChipsTests(TestCase):
         npub = did_to_npub(user.username)
         return reverse("profile", kwargs={"npub": npub})
 
-    def test_profile_shows_outbound_deck_button(self):
+    def test_profile_embeds_link_deck_capsule(self):
         user = User.objects.create_user(username=self.CHIP_DID_WITH_DECK)
         pk = "33" * 32
         deck = claim_handle(user, "chips")
@@ -327,15 +332,25 @@ class ProfileDeckChipsTests(TestCase):
         with patch("apps.core.views.relay_req", return_value={}):
             response = self.client.get(reverse("profile", kwargs={"npub": hex_to_npub(pk)}))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "View Official Link Deck")
-        self.assertContains(response, "https://link.iyou.me/@chips")
+        self.assertContains(response, 'id="profile-link-deck-iframe"')
+        self.assertContains(response, 'src="https://link.iyou.me/@chips?embed=profile"')
+        self.assertContains(response, 'href="https://link.iyou.me/@chips"')
+        self.assertNotContains(response, "View Official Link Deck")
+        self.assertNotContains(response, "Link Deck Summary Card")
+        self.assertNotContains(response, "No public links in this deck yet.")
+        from django.conf import settings
 
-    def test_profile_hides_outbound_deck_button_without_deck(self):
+        rail_src = (settings.BASE_DIR / "templates" / "includes" / "_profile_right_rail.html").read_text()
+        self.assertNotIn("LINK DECK", rail_src)
+
+    def test_profile_hides_link_deck_capsule_without_deck(self):
         user = User.objects.create_user(username=self.CHIP_DID_NO_DECK)
         with patch("apps.core.views.relay_req", return_value={}):
             response = self.client.get(self._profile_url_for(user))
         self.assertEqual(response.status_code, 200)
-        self.assertNotContains(response, "View Official Link Deck")
+        self.assertNotContains(response, 'id="profile-link-deck-iframe"')
+        self.assertNotContains(response, "Link Deck Summary Card")
+        self.assertNotContains(response, "No public links in this deck yet.")
 
 
 class BioScraperSSRFTests(TestCase):
@@ -481,16 +496,21 @@ class VerifiedBadgeRenderingTests(TestCase):
         deck.verified_at = timezone.now()
         deck.save()
         with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get("/@badged")
+            redirect_resp = self.client.get("/@badged")
+            self.assertEqual(redirect_resp.status_code, 302)
+            self.assertEqual(redirect_resp["Location"], "/profile/badged/")
+            response = self.client.get("/@badged", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "\u2713 VERIFIED")
-        self.assertContains(response, "Verified Sovereign Ownership via https://github.com/badged")
 
     def test_public_deck_hides_badge_when_unverified(self):
         owner = User.objects.create_user(username="did:key:z6Mkbadgeoff")
         claim_handle(owner, "plainbadge")
         with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get("/@plainbadge")
+            redirect_resp = self.client.get("/@plainbadge")
+            self.assertEqual(redirect_resp.status_code, 302)
+            self.assertEqual(redirect_resp["Location"], "/profile/plainbadge/")
+            response = self.client.get("/@plainbadge", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, "VERIFIED")
 

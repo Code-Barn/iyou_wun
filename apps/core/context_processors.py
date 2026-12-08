@@ -42,6 +42,7 @@ def satellite_urls(request):
             "IYOU_CHAT_ORIGIN",
             "http://127.0.0.1:8017" if getattr(settings, "DEBUG", False) else "https://chat.iyou.me",
         ),
+        "iyou_link_base_url": getattr(settings, "IYOU_LINK_BASE_URL", "https://link.iyou.me").rstrip("/"),
     }
 
 

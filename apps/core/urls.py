@@ -28,7 +28,7 @@ urlpatterns = [
     path('api/bookmarks/toggle/', views.api_toggle_bookmark, name='api_toggle_bookmark'),
     path('api/bookmarks/ids/', views.api_bookmark_ids, name='api_bookmark_ids'),
     re_path(
-        r"^profile/(?P<npub>[a-zA-Z0-9_@.-]+)/?$",
+        r"^profile/(?P<npub>[a-zA-Z0-9_@.:[\]-]+)/?$",
         views.ProfileView.as_view(),
         name="profile",
     ),

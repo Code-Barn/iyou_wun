@@ -81,43 +81,60 @@ class CuratedDeckTests(TestCase):
             for index in range(4)
         ]
 
-    def test_profile_view_embeds_featured_items_with_expand_toggle(self):
+    def test_profile_view_embeds_link_deck_capsule_and_omits_legacy_cards(self):
         npub = hex_to_npub(self.deck.nostr_pubkey)
         response = self.client.get(f"/profile/{npub}/")
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Curated Links")
-        self.assertContains(response, "Link 0")
-        self.assertContains(response, "Link 1")
-        self.assertContains(response, "Show all 4 links")
-        self.assertContains(response, "Standalone Card")
-        self.assertContains(response, "toggleAllDeckItems")
+        self.assertContains(response, 'id="profile-link-deck-embed-wrap"')
+        self.assertContains(response, 'id="profile-link-deck-iframe"')
+        self.assertContains(response, 'src="https://link.iyou.me/@curator?embed=profile"')
+        self.assertContains(response, "iyou:link:resize")
+        self.assertNotContains(response, "Curated Links")
+        self.assertNotContains(response, "toggleAllDeckItems")
+        self.assertNotContains(response, "Link Deck Summary Card")
+        self.assertNotContains(response, "No public links in this deck yet.")
 
-    def test_api_deck_item_featured_toggle(self):
+    def test_retired_api_deck_item_endpoints_return_410_delegated(self):
         self.client.force_login(self.user)
-        created = self.client.post(
+        expected = {
+            "error": "delegated_to_iyou_link",
+            "registrar_url": "https://link.iyou.me/manager",
+        }
+        get_resp = self.client.get(reverse("api_deck_items"))
+        self.assertEqual(get_resp.status_code, 410)
+        self.assertEqual(get_resp.json(), expected)
+
+        post_resp = self.client.post(
             reverse("api_deck_items"),
             data=json.dumps({"title": "New Link", "url": "https://example.com/new"}),
             content_type="application/json",
         )
-        self.assertEqual(created.status_code, 201)
-        item_id = created.json()["item"]["id"]
-        self.assertTrue(created.json()["item"]["is_featured"])
-        patched = self.client.patch(
-            reverse("api_deck_item_detail", kwargs={"pk": item_id}),
+        self.assertEqual(post_resp.status_code, 410)
+        self.assertEqual(post_resp.json(), expected)
+
+        patch_resp = self.client.patch(
+            reverse("api_deck_item_detail", kwargs={"pk": self.items[0].pk}),
             data=json.dumps({"is_featured": False}),
             content_type="application/json",
         )
-        self.assertEqual(patched.status_code, 200)
-        listing = self.client.get(reverse("api_deck_items")).json()
-        entry = next(item for item in listing["items"] if item["id"] == item_id)
-        self.assertFalse(entry["is_featured"])
+        self.assertEqual(patch_resp.status_code, 410)
+        self.assertEqual(patch_resp.json(), expected)
 
-    def test_link_deck_social_feed_links_to_profile_and_uses_display_name(self):
+        reorder_resp = self.client.post(
+            reverse("api_deck_reorder"),
+            data=json.dumps({"item_ids": [self.items[0].pk]}),
+            content_type="application/json",
+        )
+        self.assertEqual(reorder_resp.status_code, 410)
+        self.assertEqual(reorder_resp.json(), expected)
+
+    def test_at_handle_redirects_to_profile_and_uses_display_name(self):
         with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get("/@curator")
+            redirect_resp = self.client.get("/@curator")
+            self.assertEqual(redirect_resp.status_code, 302)
+            self.assertEqual(redirect_resp["Location"], "/profile/curator/")
+            response = self.client.get("/@curator", follow=True)
         self.assertEqual(response.status_code, 200)
-        npub = hex_to_npub(self.deck.nostr_pubkey)
-        profile_url = reverse("profile", kwargs={"npub": npub})
-        self.assertContains(response, f'href="{profile_url}"')
         self.assertContains(response, "Curated Person")
+        self.assertContains(response, 'src="https://link.iyou.me/@curator?embed=profile"')
         self.assertNotContains(response, "Anonymous")

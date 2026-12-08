@@ -583,7 +583,7 @@ class DashboardProfileTest(TestCase):
         self.assertContains(response, 'id="persona-list-container"')
         self.assertContains(response, "togglePersonaDropdown()")
         self.assertContains(response, "Active Enclave Personas")
-        self.assertContains(response, "Manage in iyou_home")
+        self.assertContains(response, "persona-link-deck-manager")
         self.assertContains(response, "[ ⚙️ Edit ]")
 
     def test_standard_header_renders_persona_dropdown_with_timeout_container(self):
@@ -1996,13 +1996,15 @@ class FeedModernizationAndExternalAttributionTest(TestCase):
         )
 
         with patch("apps.core.views.relay_req", return_value={}):
-            response = self.client.get("/@ogdeck")
+            redirect_resp = self.client.get("/@ogdeck")
+            self.assertEqual(redirect_resp.status_code, 302)
+            self.assertEqual(redirect_resp["Location"], "/profile/ogdeck/")
+            response = self.client.get("/@ogdeck", follow=True)
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, '<meta property="og:title" content="Deck OG headline — Sovereign Link Deck"')
+        self.assertContains(response, '<meta property="og:title" content="ogdeck (@ogdeck@iyou.me)"')
         self.assertContains(response, '<meta property="og:image" content="https://cdn.iyou.me/deck_avatar.png"')
         self.assertContains(response, '<meta property="og:description" content="Deck OG headline"')
-        self.assertContains(response, '<meta name="twitter:card" content="summary"')
 
     def test_nip56_report_action_markup_present_in_kebab_menu(self):
         with patch("apps.core.views.relay_req", return_value={
@@ -4384,10 +4386,15 @@ class Secp256k1PubkeyIngestionTests(TestCase):
         self.assertIn('"meshProfileSync"', src)
         self.assertIn('window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: message.profile }))', src)
 
-    def test_rfc006_link_deck_manager_wires_handle_claim_ingress(self):
-        """RFC-006: link_deck_manager.js forwards claimed handle to bridgeClient.setProfileMetadata."""
-        src = (settings.BASE_DIR / "static" / "js" / "link_deck_manager.js").read_text()
-        self.assertIn("window.bridgeClient.setProfileMetadata({ handle: claimedHandle })", src)
+    def test_rfc006_legacy_link_deck_manager_retired_in_favor_of_iyou_link_iframe(self):
+        """Option A: legacy local link_deck_manager.js & _deck_manager.html are retired; dashboard embeds iyou_link."""
+        self.assertFalse((settings.BASE_DIR / "static" / "js" / "link_deck_manager.js").exists())
+        self.assertFalse((settings.BASE_DIR / "templates" / "includes" / "_deck_manager.html").exists())
+        src = (settings.BASE_DIR / "templates" / "dashboard.html").read_text()
+        self.assertIn('id="link-deck-manager-iframe"', src)
+        self.assertIn("/manager?embed=1", src)
+        self.assertNotIn("link_deck_manager.js", src)
+        self.assertNotIn("_deck_manager.html", src)
 
     def test_rfc006_dashboard_wires_profile_save_ingress(self):
         """RFC-006: dashboard.html forwards Kind 0 profile updates to bridgeClient.setProfileMetadata."""

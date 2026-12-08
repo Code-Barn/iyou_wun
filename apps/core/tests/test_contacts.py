@@ -87,29 +87,32 @@ class ContactManagerDeckTests(TestCase):
         self.deck.nostr_pubkey = self.owner_hex
         self.deck.save(update_fields=["nostr_pubkey"])
 
-    def _get_deck(self, url):
+    def _get_deck(self, url, follow=True):
         with patch("apps.core.views.relay_req", return_value={}):
-            return self.client.get(url)
+            return self.client.get(url, follow=follow)
 
     def test_deck_renders_follow_button_for_authenticated_viewer(self):
-        """Ensures viewers see follow buttons on link decks of other users."""
+        """Ensures /@handle redirects to /profile/<handle>/ and shows follow buttons for other users."""
         self.client.force_login(self.viewer)
-        response = self._get_deck("/@deckfriend")
+        redirect_resp = self._get_deck("/@deckfriend", follow=False)
+        self.assertEqual(redirect_resp.status_code, 302)
+        self.assertEqual(redirect_resp["Location"], "/profile/deckfriend/")
+        response = self._get_deck("/@deckfriend", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'id="follow-action-btn"')
         self.assertContains(response, f'data-follow-target="{self.owner_hex}"')
         self.assertContains(response, 'data-follow-petname="deckfriend"')
 
-        # Owner viewing their own link deck -> no follow button
+        # Owner viewing their own profile -> no follow button
         self.client.force_login(self.deck_owner)
-        self_response = self._get_deck("/@deckfriend")
+        self_response = self._get_deck("/@deckfriend", follow=True)
         self.assertEqual(self_response.status_code, 200)
         self.assertNotContains(self_response, 'id="follow-action-btn"')
 
     def test_deck_context_contains_target_nostr_pubkey(self):
-        """Verifies target_nostr_pubkey_hex and target_did in LinkDeckView context."""
+        """Verifies target_nostr_pubkey_hex and target_did in redirected ProfileView context."""
         self.client.force_login(self.viewer)
-        response = self._get_deck("/@deckfriend")
+        response = self._get_deck("/@deckfriend", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["target_nostr_pubkey_hex"], self.owner_hex)
         self.assertEqual(response.context["target_did"], self.deck_owner.username)
@@ -117,8 +120,8 @@ class ContactManagerDeckTests(TestCase):
         self.assertEqual(response.context["profile_handle"], "deckfriend")
 
     def test_anonymous_deck_viewer_does_not_see_follow_button(self):
-        """Verifies anonymous visitors see read-only link deck."""
-        response = self._get_deck("/@deckfriend")
+        """Verifies anonymous visitors see read-only profile after redirect."""
+        response = self._get_deck("/@deckfriend", follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'id="follow-action-btn"')
 

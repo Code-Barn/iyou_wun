@@ -37,14 +37,13 @@ from django.core.cache import cache
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.db.models import Max, Q
 from django.http import (
-    Http404,
     HttpResponseBadRequest,
-    HttpResponsePermanentRedirect,
     HttpResponseRedirect,
     JsonResponse,
 )
 
 from django.shortcuts import redirect, render
+from django.urls import NoReverseMatch, reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
@@ -75,7 +74,6 @@ from .models import (
     Bookmark,
     IssuedCredential,
     UserLinkDeck,
-    UserLinkItem,
 )
 
 logger = logging.getLogger(__name__)
@@ -1032,13 +1030,13 @@ def _resolve_profile_candidates(identifier):
     # permits one handle at several discriminators; the lowest discriminator is the
     # canonical deck, matching what /@<handle>/ resolves to.
     clean_handle = identifier.lstrip("@").lower() if not identifier.startswith("did:") else ""
-    if clean_handle and HANDLE_PATTERN.match(clean_handle):
-        deck = (
-            UserLinkDeck.objects.select_related("user")
-            .filter(handle__iexact=clean_handle)
-            .order_by("discriminator", "pk")
-            .first()
-        )
+    disc_match = re.fullmatch(r"([a-z0-9_-]{3,32})(?:\[(\d+)\])?", clean_handle) if clean_handle else None
+    if disc_match:
+        base_handle, disc_str = disc_match.group(1), disc_match.group(2)
+        qs = UserLinkDeck.objects.select_related("user").filter(handle__iexact=base_handle)
+        if disc_str is not None:
+            qs = qs.filter(discriminator=int(disc_str))
+        deck = qs.order_by("discriminator", "pk").first()
         if deck:
             owner_deck = deck
             owner_user = deck.user
@@ -1134,6 +1132,7 @@ def dashboard(request):
         "user_npub": user_npub,
         "user_did": request.user.username,
         "idp_base_url": getattr(settings, "IDP_BASE_PUBLIC_URL", "https://iyou.me").rstrip("/"),
+        "iyou_link_base_url": getattr(settings, "IYOU_LINK_BASE_URL", "https://link.iyou.me").rstrip("/"),
         "is_custodial": is_custodial,
         "user_account_tier": "L1" if is_custodial else "L2",
         "profile": profile,
@@ -4873,6 +4872,7 @@ class ProfileView(TemplateView):
         context["npub"] = hex_to_npub(hex_pubkey) if hex_pubkey else ""
         context["target_npub"] = context["npub"]
         context["og_image"] = og_fallback_image(self.request)
+        context["iyou_link_base_url"] = getattr(settings, "IYOU_LINK_BASE_URL", "https://link.iyou.me").rstrip("/")
 
         # A claimed Link Deck is a valid sovereign identity in its own right, so a
         # handle whose deck has not linked a Nostr key yet must still render rather
@@ -4944,8 +4944,8 @@ class ProfileView(TemplateView):
 
         is_owner = bool(
             self.request.user.is_authenticated and (
-                self.request.user.username == author_did
-                or get_effective_user_pubkey(self.request) == hex_pubkey
+                (author_did and self.request.user.username == author_did)
+                or (hex_pubkey and get_effective_user_pubkey(self.request) == hex_pubkey)
             )
         )
         context["is_owner"] = is_owner
@@ -4961,16 +4961,6 @@ class ProfileView(TemplateView):
             or (hex_pubkey and UserLinkDeck.objects.filter(user__username=hex_pubkey).exists())
         )
         context["is_iyou_native"] = is_iyou_native
-        deck_items = (
-            list(UserLinkItem.objects.filter(user=owner_deck.user, is_active=True))
-            if owner_deck
-            else []
-        )
-        featured_deck_items = [item for item in deck_items if item.is_featured]
-        if not featured_deck_items:
-            featured_deck_items = deck_items[:4]
-        context["deck_items"] = deck_items
-        context["featured_deck_items"] = featured_deck_items
         context["relays"] = get_relays_for_request(self.request)
         context["relay_count"] = len(context["relays"])
         context["profile_handle"] = owner_deck.handle if owner_deck else (profile.get("name") or "")
@@ -5053,8 +5043,27 @@ def _get_user_deck(user):
     return UserLinkDeck.objects.filter(user=user).first()
 
 
-class LinkDeckView(TemplateView):
-    template_name = "link_deck.html"
+class LinkDeckView(View):
+    """Redirect legacy /@<handle> and /u/<did_key>/ routes to /profile/<target>/.
+
+    Standalone Link Decks live exclusively on https://link.iyou.me/@<handle>.
+    JSON clients requesting Accept: application/json or ?format=json receive a
+    lightweight pointer without Ed25519 key fallback.
+    """
+
+    @staticmethod
+    def _profile_url_for(identifier: str) -> str:
+        try:
+            url = reverse("profile", kwargs={"npub": identifier})
+            return url if url.endswith("/") else f"{url}/"
+        except NoReverseMatch:
+            return f"/profile/{urllib.parse.quote(identifier, safe='@.:[]-_')}/"
+
+    @staticmethod
+    def _canonical_handle(deck) -> str:
+        if deck is None or not deck.handle:
+            return ""
+        return f"{deck.handle}[{deck.discriminator}]" if deck.discriminator else deck.handle
 
     def get(self, request, *args, **kwargs):
         handle = kwargs.get("handle")
@@ -5066,124 +5075,58 @@ class LinkDeckView(TemplateView):
             "application/json" in accept_header
             or request.GET.get("format", "").lower() == "json"
         )
+        iyou_link_base = getattr(settings, "IYOU_LINK_BASE_URL", "https://link.iyou.me").rstrip("/")
 
         if did_key:
             owner = UserModel.objects.filter(username=did_key).first()
-            target_deck = getattr(owner, "link_deck", None) if owner else None
-            if target_deck is not None and target_deck.is_public:
-                if not wants_json:
-                    return HttpResponsePermanentRedirect(target_deck.canonical_path)
-            elif wants_json:
-                response = JsonResponse({"error": "Deck not found"}, status=404)
-                response["Access-Control-Allow-Origin"] = "*"
-                return response
-            owner_did = did_key
-        else:
-            disc = int(disc_raw) if disc_raw else 0
-            target_deck = (
-                UserLinkDeck.objects.select_related("user")
-                .filter(handle=(handle or "").lower(), discriminator=disc)
-                .first()
-            )
-            if target_deck is None or not target_deck.is_public:
-                if wants_json:
+            target_deck = UserLinkDeck.objects.filter(user=owner).first() if owner else None
+            canonical = self._canonical_handle(target_deck)
+            if wants_json:
+                if target_deck is None or not target_deck.is_public or not canonical:
                     response = JsonResponse({"error": "Deck not found"}, status=404)
                     response["Access-Control-Allow-Origin"] = "*"
                     return response
-                raise Http404("Unknown handle.")
-            owner_did = target_deck.user.username
+                response = JsonResponse(
+                    {
+                        "handle": canonical,
+                        "profile_url": self._profile_url_for(canonical),
+                        "link_deck_url": f"{iyou_link_base}/@{canonical}",
+                    },
+                    status=200,
+                )
+                response["Access-Control-Allow-Origin"] = "*"
+                return response
+            target_identifier = canonical if canonical else did_key
+            return HttpResponseRedirect(self._profile_url_for(target_identifier))
 
-        # Strictly use verified Secp256k1 key (UserLinkDeck.nostr_pubkey or direct 64-hex/did:iyou:0x).
-        # Never derive a Nostr pubkey from Ed25519 did:key:z6Mk... bytes (RFC-007 §2.2).
-        hex_pubkey = ""
-        if target_deck is not None and re.fullmatch(r"[0-9a-fA-F]{64}", (target_deck.nostr_pubkey or "").strip()):
-            hex_pubkey = target_deck.nostr_pubkey.strip().lower()
-        if not hex_pubkey:
-            hex_pubkey = _did_author_key_for_relays(owner_did)
-        relays = request.session.get("relays", DEFAULT_RELAYS)
-        profile = fetch_profile_data(hex_pubkey, relay_urls=relays) if hex_pubkey else {}
-        # Hybrid resolution: a claimed deck's locally stored metadata overrides Kind 0 consistently.
-        if target_deck is not None:
-            profile["display_name"] = target_deck.display_name or profile.get("display_name") or target_deck.handle or ""
-            profile["name"] = target_deck.display_name or profile.get("name") or profile["display_name"]
-            profile["picture"] = target_deck.avatar_url or profile.get("picture") or ""
-            profile["nip05"] = target_deck.nip05 or profile.get("nip05") or f"{target_deck.handle}@iyou.me"
-            items = list(UserLinkItem.objects.filter(user=target_deck.user, is_active=True))
-        else:
-            items = []
+        raw_handle = (handle or "").strip().lower()
+        disc = int(disc_raw) if disc_raw else 0
+        full_handle = f"{raw_handle}[{disc}]" if disc_raw else raw_handle
+        target_deck = (
+            UserLinkDeck.objects.select_related("user")
+            .filter(handle=raw_handle, discriminator=disc)
+            .first()
+        )
+        canonical = self._canonical_handle(target_deck)
 
         if wants_json:
-            target_npub = hex_to_npub(hex_pubkey) if hex_pubkey else owner_did
-            data = {
-                "did": target_deck.user.username,
-                "handle": target_deck.handle,
-                "discriminator": target_deck.discriminator,
-                "canonical_handle": (
-                    f"@{target_deck.handle}"
-                    if target_deck.discriminator == 0
-                    else f"@{target_deck.handle}[{target_deck.discriminator}]"
-                ),
-                "headline": target_deck.headline or "",
-                "nip05": getattr(target_deck, "nip05", None) or f"{target_deck.handle}@iyou.me",
-                "profile": {
-                    "display_name": profile.get("display_name") or getattr(target_deck, "display_name", "") or target_deck.handle,
-                    "avatar": profile.get("picture") or "",
-                    "pubkey_hex": hex_pubkey or "",
-                    "npub": target_npub or "",
+            if target_deck is None or not target_deck.is_public or not canonical:
+                response = JsonResponse({"error": "Deck not found"}, status=404)
+                response["Access-Control-Allow-Origin"] = "*"
+                return response
+            response = JsonResponse(
+                {
+                    "handle": canonical,
+                    "profile_url": self._profile_url_for(canonical),
+                    "link_deck_url": f"{iyou_link_base}/@{canonical}",
                 },
-                "items": [],
-            }
-            response = JsonResponse(data, status=200)
+                status=200,
+            )
             response["Access-Control-Allow-Origin"] = "*"
             return response
 
-        context = {
-            "deck": target_deck,
-            "display_handle": target_deck.display_handle if target_deck else "",
-            "headline": target_deck.headline if target_deck else "",
-            "owner_did": owner_did,
-            "hex_pubkey": hex_pubkey,
-            "target_nostr_pubkey_hex": hex_pubkey,
-            "profile_pubkey_hex": hex_pubkey,
-            "target_did": owner_did,
-
-            "profile_did": owner_did,
-            "profile_handle": target_deck.handle if target_deck else "",
-            "npub": hex_to_npub(hex_pubkey) if hex_pubkey else owner_did,
-            "owner_npub": hex_to_npub(hex_pubkey) if hex_pubkey else owner_did,
-            "profile": profile,
-            "items": items,
-            # Social Feed always opens the owner's unified Profile & Wall.
-            "feed_url": (
-                f"/profile/{hex_to_npub(hex_pubkey)}/"
-                if hex_pubkey and hex_to_npub(hex_pubkey)
-                else (
-                    f"/profile/{target_deck.handle}/"
-                    if target_deck and target_deck.handle
-                    else (f"/profile/{owner_did}/" if owner_did else "/feed")
-                )
-            ),
-            "user_pubkey": (
-                get_effective_user_pubkey(request)
-                if request.user.is_authenticated
-                else ""
-            ),
-            # Phase 16.1 — Dynamic OG unfurling for link decks.
-            "meta_title": (
-                f"{(target_deck.headline if target_deck else '') or (target_deck.display_handle if target_deck else '') or 'iyou_wun'} — Sovereign Link Deck"
-            ),
-            "meta_description": (
-                (profile.get("about") or "")
-                or ((target_deck.headline if target_deck else "") or "")
-            )[:160] or "Verified decentralized identity and social coordinates.",
-            "meta_image": (
-                (target_deck.avatar_url if target_deck else "")
-                or (profile.get("picture") if profile else "")
-                or ""
-            ),
-            "twitter_card": "summary",
-        }
-        return self.render_to_response(context)
+        target_identifier = canonical if canonical else full_handle
+        return HttpResponseRedirect(self._profile_url_for(target_identifier))
 
 
 @login_required
@@ -5256,105 +5199,40 @@ def api_deck_handle(request):
     })
 
 
-def _serialize_deck_item(item):
-    return {
-        "id": item.pk,
-        "title": item.title,
-        "url": item.url,
-        "icon_emoji": item.icon_emoji,
-        "is_active": item.is_active,
-        "is_ecosystem_link": item.is_ecosystem_link,
-        "is_verified_claim": item.is_verified_claim,
-        "is_featured": item.is_featured,
-        "order": item.order,
-    }
-
-
 @login_required
 def api_deck_items(request):
-    """List or create the signed-in user's Link Deck items."""
-    if request.method == "GET":
-        items = UserLinkItem.objects.filter(user=request.user)
-        deck = UserLinkDeck.objects.filter(user=request.user).first()
-        return JsonResponse({
-            "handle": deck.handle if deck else "",
-            "display_handle": deck.display_handle if deck else "",
-            "nip05": deck.nip05 if deck else "",
-            "canonical_url": deck.canonical_path if deck else "",
-            "headline": deck.headline if deck else "",
-            "is_verified": bool(deck and deck.is_verified),
-            "verified_source_url": deck.verified_source_url if deck else "",
-            "items": [_serialize_deck_item(item) for item in items],
-        })
-    if request.method != "POST":
-        return JsonResponse({"error": "GET/POST required"}, status=405)
-    try:
-        data = json.loads(request.body or b"{}")
-    except (ValueError, TypeError):
-        return JsonResponse({"error": "invalid JSON body"}, status=400)
-    title = str(data.get("title") or "").strip()[:200]
-    url = str(data.get("url") or "").strip()[:2048]
-    if not title or not url:
-        return JsonResponse({"error": "title and url are required"}, status=400)
-    next_order = UserLinkItem.objects.filter(user=request.user).aggregate(Max("order"))["order__max"] or 0
-    icon_map = {"link": "🔗", "email": "✉️", "website": "🌐", "mesh": "🧩"}
-    icon_emoji = str(data.get("icon_emoji") or "")[:16]
-    if not icon_emoji:
-        icon_emoji = icon_map.get(str(data.get("icon_category") or "link"), "🔗")
-    item = UserLinkItem.objects.create(
-        user=request.user,
-        title=title,
-        url=url,
-        icon_emoji=icon_emoji,
-        is_active=bool(data.get("is_active", True)),
-        is_ecosystem_link=bool(data.get("is_ecosystem_link", False)),
-        is_featured=bool(data.get("is_featured", True)),
-        order=next_order + 1,
+    """Retired: Link Deck item CRUD is delegated to iyou_link."""
+    return JsonResponse(
+        {
+            "error": "delegated_to_iyou_link",
+            "registrar_url": "https://link.iyou.me/manager",
+        },
+        status=410,
     )
-    return JsonResponse({"ok": True, "item": _serialize_deck_item(item)}, status=201)
 
 
 @login_required
 def api_deck_item_detail(request, pk):
-    """Patch or delete one of the signed-in user's Link Deck items."""
-    item = UserLinkItem.objects.filter(pk=pk, user=request.user).first()
-    if item is None:
-        return JsonResponse({"error": "Not found"}, status=404)
-    if request.method == "PATCH":
-        try:
-            data = json.loads(request.body or b"{}")
-        except (ValueError, TypeError):
-            return JsonResponse({"error": "invalid JSON body"}, status=400)
-        for field in ("title", "url", "icon_emoji"):
-            if field in data:
-                setattr(item, field, str(data[field])[:2048])
-        for field in ("is_active", "is_ecosystem_link", "is_featured"):
-            if field in data:
-                setattr(item, field, bool(data[field]))
-        item.save()
-        return JsonResponse({"ok": True, "item": _serialize_deck_item(item)})
-    if request.method == "DELETE":
-        item.delete()
-        return JsonResponse({"ok": True})
-    return JsonResponse({"error": "PATCH/DELETE required"}, status=405)
+    """Retired: Link Deck item mutation is delegated to iyou_link."""
+    return JsonResponse(
+        {
+            "error": "delegated_to_iyou_link",
+            "registrar_url": "https://link.iyou.me/manager",
+        },
+        status=410,
+    )
 
 
 @login_required
 def api_deck_reorder(request):
-    if request.method != "POST":
-        return JsonResponse({"error": "POST required"}, status=405)
-    try:
-        data = json.loads(request.body or b"{}")
-    except (ValueError, TypeError):
-        return JsonResponse({"error": "invalid JSON body"}, status=400)
-    item_ids = data.get("item_ids") or []
-    if not isinstance(item_ids, list):
-        return JsonResponse({"error": "item_ids must be a list"}, status=400)
-    for index, item_id in enumerate(item_ids):
-        UserLinkItem.objects.filter(pk=item_id, user=request.user).update(order=index + 1)
-    return JsonResponse({"ok": True, "items": [
-        _serialize_deck_item(item) for item in UserLinkItem.objects.filter(user=request.user)
-    ]})
+    """Retired: Link Deck item ordering is delegated to iyou_link."""
+    return JsonResponse(
+        {
+            "error": "delegated_to_iyou_link",
+            "registrar_url": "https://link.iyou.me/manager",
+        },
+        status=410,
+    )
 
 
 def hex_to_npub(hex_pubkey):
