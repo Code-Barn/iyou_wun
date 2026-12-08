@@ -154,6 +154,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.core.middleware.OnboardingReturnMiddleware",
     "apps.core.auth_pkce.SilentSSOMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -361,6 +362,7 @@ IYOU_CHAT_ORIGIN = env("IYOU_CHAT_ORIGIN", default="http://127.0.0.1:8017" if DE
 # RFC-007: Fail-open iyou_link directory hydration (GET /api/deck/by-did/<did>/)
 IYOU_LINK_BASE_URL = env.str("IYOU_LINK_BASE_URL", default="https://link.iyou.me")
 IYOU_LINK_BY_DID_ENABLED = env.bool("IYOU_LINK_BY_DID_ENABLED", default=True)
+IYOU_LINK_ONBOARDING_ENABLED = env.bool("IYOU_LINK_ONBOARDING_ENABLED", default=True)
 
 # User infrastructure level: "1" = Managed (cluster), "2" = Sovereign (local enclave)
 WUN_USER_LEVEL = env.str("WUN_USER_LEVEL", default="2")

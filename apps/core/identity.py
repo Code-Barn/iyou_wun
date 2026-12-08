@@ -41,9 +41,30 @@ CACHE_KEY_IDENTITY_PREFIX = "wun_id_resolve_"
 CACHE_TTL = 300
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_VALID_HANDLE_RE = re.compile(r"^[a-z0-9_-]{3,32}$")
 _LINK_BY_DID_TIMEOUT = 1.5
 _LINK_BY_DID_CACHE_TTL = 120
 _LINK_BY_DID_MISS_TTL = 60
+
+
+def has_custom_link_handle(deck) -> bool:
+    """Return True when ``deck`` has a claimed custom handle (not blank or a DID placeholder)."""
+    if deck is None:
+        return False
+    handle = (getattr(deck, "handle", "") or "").strip().lstrip("@").lower()
+    if not handle:
+        return False
+    if handle.startswith(("did:", "didweb", "didkey", "didiyou")):
+        return False
+    username = ""
+    if getattr(deck, "user_id", None) is not None:
+        username = (getattr(getattr(deck, "user", None), "username", "") or "").strip().lower()
+    did_suffix = username.split(":")[-1] if ":" in username else username
+    if handle.startswith("z6mk") and (
+        not did_suffix or did_suffix.startswith(handle) or handle.startswith(did_suffix[:16])
+    ):
+        return False
+    return True
 
 
 def _parse_persona_level(value):
@@ -169,13 +190,130 @@ def fetch_deck_by_did(did: str) -> dict:
     return payload
 
 
+def _assign_handle_if_safe(deck, raw_handle: str, *, force_update: bool = False) -> bool:
+    """Update ``deck.handle`` to ``raw_handle`` when valid and collision-free."""
+    clean = (raw_handle or "").strip().lstrip("@").lower()
+    if not clean or not _VALID_HANDLE_RE.fullmatch(clean):
+        return False
+    if not force_update and has_custom_link_handle(deck):
+        return False
+    if (deck.handle or "").strip().lower() == clean:
+        return False
+    collision = (
+        UserLinkDeck.objects.filter(handle=clean, discriminator=deck.discriminator)
+        .exclude(pk=deck.pk)
+        .exists()
+    )
+    if collision:
+        return False
+    deck.handle = clean[:32]
+    return True
+
+
+def apply_link_profile_to_user(user, info: dict | None, *, request=None, overwrite_look: bool = False):
+    """Apply a normalized ``iyou_link`` payload onto ``user``'s deck and session.
+
+    Fail-open: never raises on DB collisions or missing fields.
+    """
+    if request is not None and hasattr(request, "session") and info:
+        session = request.session
+        if info.get("handle"):
+            session["user_handle"] = info["handle"]
+        if info.get("nip05"):
+            session["user_nip05"] = info["nip05"]
+        if info.get("display_name"):
+            session["user_display_name"] = info["display_name"]
+        if info.get("avatar_url"):
+            session["user_avatar_url"] = info["avatar_url"]
+        if info.get("persona_level") is not None and not session.get("active_persona_level"):
+            session["active_persona_level"] = info["persona_level"]
+        if info.get("nostr_pubkey_hex") and not _HEX64_RE.fullmatch(
+            str(session.get("nostr_pubkey_hex") or "").strip().lower()
+        ):
+            session["nostr_pubkey_hex"] = info["nostr_pubkey_hex"]
+        if hasattr(session, "modified"):
+            session.modified = True
+
+    if not info or user is None or getattr(user, "is_anonymous", False):
+        return None
+
+    deck = UserLinkDeck.objects.filter(user=user).first()
+    if deck is None:
+        raw_handle = (info.get("handle") or "").strip().lstrip("@").lower()
+        if not raw_handle or not _VALID_HANDLE_RE.fullmatch(raw_handle):
+            fallback = re.sub(r"[^a-z0-9_-]", "", (getattr(user, "username", "") or "user").split(":")[-1].lower())
+            raw_handle = (fallback or "user")[:32]
+        if UserLinkDeck.objects.filter(handle=raw_handle, discriminator=0).exists():
+            fallback = re.sub(r"[^a-z0-9_-]", "", (getattr(user, "username", "") or "user").lower())[:32] or "user"
+            raw_handle = fallback
+        try:
+            deck = UserLinkDeck.objects.create(
+                user=user,
+                handle=raw_handle[:32],
+                display_name=(info.get("display_name") or "")[:100],
+                headline=(info.get("bio") or "")[:160],
+                avatar_url=(info.get("avatar_url") or "")[:2048],
+                banner_url=(info.get("banner_url") or "")[:2048],
+                nip05=(info.get("nip05") or "")[:300],
+                nostr_pubkey=info.get("nostr_pubkey_hex") or "",
+            )
+            if deck.nostr_pubkey:
+                invalidate_ecosystem_cache()
+                invalidate_author_identity(deck.nostr_pubkey)
+            return deck
+        except Exception as exc:
+            logger.debug("apply_link_profile_to_user create skipped: %s", exc)
+            return None
+
+    update_fields = []
+    if info.get("handle") and _assign_handle_if_safe(deck, info["handle"], force_update=overwrite_look):
+        update_fields.append("handle")
+    if info.get("nostr_pubkey_hex") and not _HEX64_RE.fullmatch((deck.nostr_pubkey or "").strip().lower()):
+        deck.nostr_pubkey = info["nostr_pubkey_hex"]
+        update_fields.append("nostr_pubkey")
+    if info.get("nip05") and (overwrite_look or not deck.nip05):
+        deck.nip05 = info["nip05"][:300]
+        update_fields.append("nip05")
+    if info.get("display_name") and (overwrite_look or not deck.display_name):
+        deck.display_name = info["display_name"][:100]
+        update_fields.append("display_name")
+    if info.get("bio") and (overwrite_look or not deck.headline):
+        deck.headline = info["bio"][:160]
+        update_fields.append("headline")
+    if info.get("avatar_url") and (overwrite_look or not deck.avatar_url):
+        deck.avatar_url = info["avatar_url"][:2048]
+        update_fields.append("avatar_url")
+    if info.get("banner_url") and (overwrite_look or not deck.banner_url):
+        deck.banner_url = info["banner_url"][:2048]
+        update_fields.append("banner_url")
+
+    if update_fields:
+        update_fields.append("updated_at")
+        try:
+            deck.save(update_fields=update_fields)
+            if "nostr_pubkey" in update_fields or "handle" in update_fields:
+                invalidate_ecosystem_cache()
+            if deck.nostr_pubkey:
+                invalidate_author_identity(deck.nostr_pubkey)
+            if "nostr_pubkey" in update_fields:
+                try:
+                    from .views import _reset_find_user_by_pubkey_cache
+
+                    _reset_find_user_by_pubkey_cache()
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.debug("apply_link_profile_to_user save skipped: %s", exc)
+    return deck
+
+
 def hydrate_deck_from_link(did: str, deck=None, request=None) -> dict:
     """Hydrate a local ``UserLinkDeck`` and/or Django session from ``iyou_link``.
 
     Fail-open: network timeouts, non-200 responses, and DB handle collisions
     never block login or page rendering. Populates blank look fields
     (``display_name``, ``headline``/``bio``, ``avatar_url``, ``banner_url``)
-    without overwriting non-empty local WUN overrides.
+    and replaces DID placeholder handles without overwriting non-empty local WUN overrides.
     """
     info = fetch_deck_by_did(did)
     now_ts = int(time.time())
@@ -205,6 +343,8 @@ def hydrate_deck_from_link(did: str, deck=None, request=None) -> dict:
         return info
 
     update_fields = []
+    if info["handle"] and _assign_handle_if_safe(deck, info["handle"], force_update=False):
+        update_fields.append("handle")
     if info["nostr_pubkey_hex"] and not _HEX64_RE.fullmatch((deck.nostr_pubkey or "").strip().lower()):
         deck.nostr_pubkey = info["nostr_pubkey_hex"]
         update_fields.append("nostr_pubkey")
@@ -228,9 +368,11 @@ def hydrate_deck_from_link(did: str, deck=None, request=None) -> dict:
         update_fields.append("updated_at")
         try:
             deck.save(update_fields=update_fields)
-            if "nostr_pubkey" in update_fields:
+            if "nostr_pubkey" in update_fields or "handle" in update_fields:
                 invalidate_ecosystem_cache()
+            if deck.nostr_pubkey:
                 invalidate_author_identity(deck.nostr_pubkey)
+            if "nostr_pubkey" in update_fields:
                 try:
                     from .views import _reset_find_user_by_pubkey_cache
 

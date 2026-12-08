@@ -146,7 +146,40 @@ class PKCEOIDCAuthenticationCallbackView(OIDCAuthenticationCallbackView):
                 self.request.session["account_tier"] = tier
                 if hasattr(self.request.session, "modified"):
                     self.request.session.modified = True
-        return super().login_success()
+
+        response = super().login_success()
+
+        request = getattr(self, "request", None)
+        session = getattr(request, "session", None)
+        is_fresh_user = bool(session.pop("_wun_fresh_user_created", False)) if session is not None else False
+        if (
+            is_fresh_user
+            and request is not None
+            and session is not None
+            and not session.get("iyou_onboarding_done")
+            and getattr(settings, "IYOU_LINK_ONBOARDING_ENABLED", True)
+        ):
+            from apps.core.identity import has_custom_link_handle
+            from apps.core.models import UserLinkDeck
+
+            user = getattr(self, "user", None) or getattr(request, "user", None)
+            deck = (
+                UserLinkDeck.objects.filter(user=user).first()
+                if user is not None and not getattr(user, "is_anonymous", False)
+                else None
+            )
+            if not has_custom_link_handle(deck):
+                session["iyou_onboarding_done"] = True
+                if hasattr(session, "modified"):
+                    session.modified = True
+                next_url = self.success_url or "/"
+                return_url = request.build_absolute_uri(next_url)
+                iyou_link_base = getattr(settings, "IYOU_LINK_BASE_URL", "https://link.iyou.me").rstrip("/")
+                return HttpResponseRedirect(
+                    f"{iyou_link_base}/manager?{urlencode({'onboarding': '1', 'next': return_url})}"
+                )
+
+        return response
 
     def login_failure(self):
         """Recover cleanly from a silent ``prompt=none`` probe.

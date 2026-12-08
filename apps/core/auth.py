@@ -162,6 +162,9 @@ class MyOIDCAuthenticationBackend(OIDCAuthenticationBackend):
         user.save()
         logger.info(f"Created new sovereign user via OIDC: {sub}")
         if hasattr(self, "request") and self.request and hasattr(self.request, "session"):
+            self.request.session["_wun_fresh_user_created"] = True
+            if hasattr(self.request.session, "modified"):
+                self.request.session.modified = True
             if claims and isinstance(claims, dict) and "public_emails" in claims:
                 self.request.session["verified_public_emails"] = claims.get("public_emails", [])
             if claims and "dep" in claims:

@@ -121,3 +121,38 @@ class GeographicRoutingMiddleware:
         request.geographic_scope = None
         request.scope_tokens = ()
         request.jurisdiction_level = None
+
+
+class OnboardingReturnMiddleware:
+    """Latch ``?onboarding_done=1`` before Silent SSO and hydrate fresh iyou_link look.
+
+    Zero overhead on normal requests: returns immediately unless ``GET`` carries
+    ``onboarding_done=1``. Always fail-open on remote ``iyou_link`` errors.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        if request.method == "GET" and request.GET.get("onboarding_done") == "1":
+            session = getattr(request, "session", None)
+            if session is not None:
+                session["iyou_onboarding_done"] = True
+                if hasattr(session, "modified"):
+                    session.modified = True
+            user = getattr(request, "user", None)
+            if user is not None and getattr(user, "is_authenticated", False):
+                try:
+                    from . import identity
+
+                    info = identity.fetch_link_profile_by_did(user.username, force_refresh=True)
+                    if info:
+                        identity.apply_link_profile_to_user(
+                            user,
+                            info,
+                            request=request,
+                            overwrite_look=True,
+                        )
+                except Exception:
+                    pass
+        return self.get_response(request)
