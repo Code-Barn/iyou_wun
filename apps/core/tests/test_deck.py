@@ -333,7 +333,7 @@ class ProfileDeckChipsTests(TestCase):
             response = self.client.get(reverse("profile", kwargs={"npub": hex_to_npub(pk)}))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'id="profile-link-deck-iframe"')
-        self.assertContains(response, 'src="https://link.iyou.me/@chips?embed=profile"')
+        self.assertContains(response, 'src="https://link.iyou.me/@chips?embed=profile&host=wun"')
         self.assertContains(response, 'href="https://link.iyou.me/@chips"')
         self.assertNotContains(response, "View Official Link Deck")
         self.assertNotContains(response, "Link Deck Summary Card")
