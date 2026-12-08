@@ -37,7 +37,7 @@
   <div class="w-full max-w-7xl mx-auto px-2 sm:px-3 h-16 flex items-center justify-between gap-1.5 sm:gap-3">
 
     <!-- Left: Brand Lockup & Sibling Domain Badge / Geographic Scope Capsule -->
-    <div class="flex items-center gap-1.5 sm:gap-3 min-w-0">
+    <div class="flex items-center gap-2 sm:gap-3 min-w-0">
       <a href="/" class="flex items-center gap-2 text-2xl font-bold tracking-tight hover:opacity-90 transition-opacity shrink-0 group focus:outline-none" title="iyou_wun">
         <img
           src="{% static 'img/logo_square_sm.png' %}"
@@ -87,7 +87,7 @@
         {% include "includes/_persona_enclave.html" %}
 
         <!-- Direct Actions -->
-        {% url 'dashboard' as local_dashboard_url %}
+        {% url 'dashboard' as local_dashboard_url %}{% if not local_dashboard_url %}{% url 'deck_manager' as local_dashboard_url %}{% endif %}
         <a href="{% if local_dashboard_url %}{{ local_dashboard_url }}{% else %}https://wun.iyou.me/dashboard{% endif %}" class="hidden md:inline-flex text-xs text-slate-500 dark:text-slate-400 hover:text-violet-600 dark:hover:text-violet-400 transition font-mono" title="Edit Profile & Settings">
           [ ⚙️ Edit ]
         </a>
