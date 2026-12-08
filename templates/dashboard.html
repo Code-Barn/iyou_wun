@@ -686,7 +686,7 @@
   var lastSyncedHandle = normalizeCanonicalHandle(userHandle);
   var byDidFallbackFetchedFor = "";
 
-  function hydrateDashboardHandle(p) {
+  function hydrateDashboardHandle(p, options) {
     if (!p || !p.handle) return;
     var handle = normalizeCanonicalHandle(p.handle);
     if (!handle) return;
@@ -730,8 +730,9 @@
     lastSyncedHandle = handle;
     if (typeof updatePreview === "function") updatePreview();
 
+    var skipIframeReload = Boolean(options && options.skipIframeReload);
     var iframeEl = document.getElementById("link-deck-manager-iframe");
-    if (iframeEl && handleChanged) {
+    if (iframeEl && handleChanged && !skipIframeReload) {
       var nextSrc = linkBaseUrl + "/manager?embed=1&handle=" + encodeURIComponent(handle);
       if (iframeEl.getAttribute("src") !== nextSrc && iframeEl.src !== nextSrc) {
         iframeEl.src = nextSrc;
@@ -1026,13 +1027,16 @@
     return editProfile();
   }
 
-  function syncLookFromLink() {
+  function syncLookFromLink(options) {
+    var opts = options || {};
+    var silent = Boolean(opts.silent);
+    var fromIframe = Boolean(opts.fromIframe);
     var btn = document.getElementById("btn-sync-look-from-link");
     var csrfToken = document.querySelector("[name=csrfmiddlewaretoken]")
       ? document.querySelector("[name=csrfmiddlewaretoken]").value
       : "";
     var defaultLabel = "↻ Sync Look from iyou_link";
-    if (btn) {
+    if (btn && !silent) {
       btn.disabled = true;
       btn.textContent = "↻ Syncing...";
     }
@@ -1051,8 +1055,10 @@
       })
       .then(function (res) {
         if (!res.ok || !res.data || !res.data.ok) {
-          var errMsg = (res.data && res.data.error) || "Could not sync look from iyou_link.";
-          if (typeof showToast === "function") showToast(errMsg, true);
+          if (!silent) {
+            var errMsg = (res.data && res.data.error) || "Could not sync look from iyou_link.";
+            if (typeof showToast === "function") showToast(errMsg, true);
+          }
           return;
         }
         var synced = res.data.synced || {};
@@ -1064,19 +1070,63 @@
         if (synced.bio && aboutInput) aboutInput.value = synced.bio;
         if (synced.avatar_url && picInput) picInput.value = synced.avatar_url;
         if (synced.banner_url && bannerInput) bannerInput.value = synced.banner_url;
+
+        var syncedHandle = normalizeCanonicalHandle(synced.handle);
+        var syncedNip05 = (synced.nip05 && String(synced.nip05).trim()) ||
+          (syncedHandle ? (syncedHandle.replace(/[\[\]]+/g, "_").replace(/_+$/, "") + "@iyou.me") : "");
+        if (syncedHandle) {
+          hydrateDashboardHandle(
+            { handle: syncedHandle, nip05: syncedNip05 },
+            { skipIframeReload: fromIframe }
+          );
+        }
         if (typeof updatePreview === "function") updatePreview();
-        if (typeof showToast === "function") showToast("Look synced from iyou_link ✓");
+
+        var detail = {
+          handle: syncedHandle || "",
+          nip05: syncedNip05 || "",
+          display_name: synced.display_name || "",
+          avatar_url: synced.avatar_url || ""
+        };
+        if (detail.handle || detail.nip05 || detail.display_name || detail.avatar_url) {
+          if (window.activeProfile && typeof window.activeProfile === "object") {
+            if (detail.handle) window.activeProfile.handle = detail.handle;
+            if (detail.nip05) window.activeProfile.nip05 = detail.nip05;
+            if (detail.display_name) window.activeProfile.display_name = detail.display_name;
+            if (detail.avatar_url) window.activeProfile.avatar_url = detail.avatar_url;
+          }
+          window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: detail }));
+        }
+
+        if (typeof showToast === "function") {
+          showToast(fromIframe ? "Synced from iyou_link ✓" : "Look synced from iyou_link ✓", "success", fromIframe ? 2500 : 3500);
+        }
       })
       .catch(function () {
-        if (typeof showToast === "function") showToast("Could not reach iyou_link. Try again later.", true);
+        if (!silent && typeof showToast === "function") {
+          showToast("Could not reach iyou_link. Try again later.", true);
+        }
       })
       .finally(function () {
-        if (btn) {
+        if (btn && !silent) {
           btn.disabled = false;
           btn.textContent = defaultLabel;
         }
       });
   }
+
+  // Instant Dashboard & Layer 1 Persona Enclave sync from embedded iyou_link manager iframe.
+  var iyouLinkOrigin = ("{{ iyou_link_base_url|default:'https://link.iyou.me'|escapejs }}" || "https://link.iyou.me").replace(/\/+$/, "");
+  var linkProfileSyncTimer = null;
+  window.addEventListener("message", function (event) {
+    if (event.origin !== iyouLinkOrigin) return;
+    if (!event.data || event.data.type !== "iyou:link:profile_updated") return;
+    if (linkProfileSyncTimer) clearTimeout(linkProfileSyncTimer);
+    linkProfileSyncTimer = setTimeout(function () {
+      linkProfileSyncTimer = null;
+      syncLookFromLink({ silent: true, fromIframe: true });
+    }, 300);
+  });
 
   function updatePreview() {
     var name = (document.getElementById("profileName") ? document.getElementById("profileName").value : "").trim();

@@ -56,6 +56,7 @@ from services.poly_client import PolyClient, PolyConnectionError
 
 from .did_kit import b58decode, get_node_signing_key, get_public_key_hex, issue_vc
 from .identity import (
+    _assign_handle_if_safe,
     decorate_author_identity,
     fetch_link_profile_by_did,
     get_ecosystem_pubkeys,
@@ -2384,6 +2385,8 @@ def api_sync_profile_from_link(request):
 
     synced = {}
     update_fields = []
+    if link_data.get("handle") and _assign_handle_if_safe(deck, link_data["handle"], force_update=True):
+        update_fields.append("handle")
     if link_data.get("display_name"):
         deck.display_name = link_data["display_name"][:100]
         update_fields.append("display_name")
@@ -2400,9 +2403,11 @@ def api_sync_profile_from_link(request):
         deck.banner_url = link_data["banner_url"][:2048]
         update_fields.append("banner_url")
         synced["banner_url"] = deck.banner_url
-    if link_data.get("nip05") and not deck.nip05:
-        deck.nip05 = link_data["nip05"][:300]
-        update_fields.append("nip05")
+    if link_data.get("nip05"):
+        new_nip05 = link_data["nip05"][:300]
+        if deck.nip05 != new_nip05:
+            deck.nip05 = new_nip05
+            update_fields.append("nip05")
     if link_data.get("nostr_pubkey_hex") and not re.fullmatch(r"[0-9a-fA-F]{64}", (deck.nostr_pubkey or "").strip()):
         deck.nostr_pubkey = link_data["nostr_pubkey_hex"]
         update_fields.append("nostr_pubkey")
@@ -2413,8 +2418,19 @@ def api_sync_profile_from_link(request):
         if deck.nostr_pubkey:
             invalidate_author_identity(deck.nostr_pubkey)
             invalidate_ecosystem_cache()
+        elif "handle" in update_fields:
+            invalidate_ecosystem_cache()
+
+    if link_data.get("handle"):
+        synced["handle"] = deck.handle or link_data["handle"]
+    if link_data.get("nip05") or (synced.get("handle") and deck.nip05):
+        synced["nip05"] = deck.nip05 or (link_data.get("nip05") or "")[:300]
 
     if hasattr(request, "session"):
+        if synced.get("handle"):
+            request.session["user_handle"] = synced["handle"]
+        if synced.get("nip05"):
+            request.session["user_nip05"] = synced["nip05"]
         if synced.get("avatar_url"):
             request.session["user_avatar_url"] = synced["avatar_url"]
         if synced.get("display_name"):

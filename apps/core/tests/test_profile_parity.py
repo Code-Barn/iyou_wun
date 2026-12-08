@@ -340,3 +340,55 @@ class LinkLookInheritanceAndSyncTests(TestCase):
         self.assertContains(resp, "Sync Look from iyou_link")
         self.assertContains(resp, "Blank avatar, banner, and bio fields automatically inherit from your iyou_link card.")
         self.assertContains(resp, "/api/profile/sync-from-link/")
+
+    def test_api_sync_profile_from_link_updates_handle_and_nip05_on_deck_and_session(self):
+        self.client.force_login(self.user)
+        updated_payload = {
+            **self.remote_payload,
+            "handle": "renamedcreator",
+            "nip05": "renamedcreator@iyou.me",
+        }
+        with patch("apps.core.views.fetch_link_profile_by_did", return_value=updated_payload):
+            resp = self.client.post(reverse("api_sync_profile_from_link"))
+
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["synced"]["handle"], "renamedcreator")
+        self.assertEqual(payload["synced"]["nip05"], "renamedcreator@iyou.me")
+
+        self.deck.refresh_from_db()
+        self.assertEqual(self.deck.handle, "renamedcreator")
+        self.assertEqual(self.deck.nip05, "renamedcreator@iyou.me")
+
+        session = self.client.session
+        self.assertEqual(session["user_handle"], "renamedcreator")
+        self.assertEqual(session["user_nip05"], "renamedcreator@iyou.me")
+
+    @override_settings(IYOU_LINK_BASE_URL="https://link.iyou.me")
+    def test_dashboard_wires_origin_checked_iyou_link_profile_updated_postmessage_sync(self):
+        self.client.force_login(self.user)
+        with patch("apps.core.views.relay_req", return_value={}):
+            resp = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="link-deck-manager-iframe"')
+        self.assertContains(resp, 'window.addEventListener("message"')
+        self.assertContains(resp, "event.origin !== iyouLinkOrigin")
+        self.assertContains(resp, '"https://link.iyou.me"')
+        self.assertContains(resp, 'event.data.type !== "iyou:link:profile_updated"')
+        self.assertContains(resp, "syncLookFromLink({ silent: true, fromIframe: true })")
+        self.assertContains(resp, "/api/profile/sync-from-link/")
+        self.assertContains(resp, 'window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: detail }))')
+        self.assertContains(resp, "Synced from iyou_link ✓")
+
+    @override_settings(IYOU_LINK_BASE_URL="https://staging-link.iyou.me/")
+    def test_dashboard_postmessage_origin_tracks_custom_iyou_link_base_url(self):
+        from django.utils.html import escapejs
+
+        self.client.force_login(self.user)
+        with patch("apps.core.views.relay_req", return_value={}):
+            resp = self.client.get(reverse("dashboard"))
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, f'"{escapejs("https://staging-link.iyou.me")}"')
