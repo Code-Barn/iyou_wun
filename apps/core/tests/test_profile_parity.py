@@ -1,14 +1,21 @@
 """Phase 6: custodial pubkey self-heal, profile routing and curated deck card."""
 
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.core.cache import cache
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from apps.core.custodial_keys import ensure_custodial_keypair
-from apps.core.identity import decorate_author_identity, get_ecosystem_pubkeys, resolve_author_identity
+from apps.core.identity import (
+    decorate_author_identity,
+    fetch_link_profile_by_did,
+    get_ecosystem_pubkeys,
+    hydrate_deck_from_link,
+    resolve_author_identity,
+)
 from apps.core.models import UserLinkDeck, UserLinkItem
 from apps.core.views import hex_to_npub
 
@@ -138,3 +145,198 @@ class CuratedDeckTests(TestCase):
         self.assertContains(response, "Curated Person")
         self.assertContains(response, 'src="https://link.iyou.me/@curator?embed=profile&host=wun"')
         self.assertNotContains(response, "Anonymous")
+
+
+class LinkLookInheritanceAndSyncTests(TestCase):
+    """Automatic avatar/banner/bio inheritance from iyou_link & one-click dashboard sync."""
+
+    def setUp(self):
+        cache.clear()
+        self.did = "did:key:z6Mkinheritlook00000000000000000000000000000001"
+        self.pk = "c3" * 32
+        self.user = User.objects.create_user(username=self.did)
+        self.deck = UserLinkDeck.objects.create(
+            user=self.user,
+            handle="inheritme",
+            nostr_pubkey=self.pk,
+            display_name="",
+            headline="",
+            avatar_url="",
+            banner_url="",
+        )
+        self.remote_payload = {
+            "handle": "inheritme",
+            "nip05": "inheritme@iyou.me",
+            "display_name": "Link Display Name",
+            "bio": "Sovereign bio from iyou_link",
+            "avatar_url": "https://cdn.iyou.me/link_avatar.png",
+            "banner_url": "https://cdn.iyou.me/link_banner.png",
+            "nostr_pubkey_hex": self.pk,
+        }
+
+    def tearDown(self):
+        cache.clear()
+
+    @override_settings(IYOU_LINK_BY_DID_ENABLED=True, IYOU_LINK_BASE_URL="https://link.iyou.me")
+    def test_fetch_link_profile_by_did_caches_hits_and_misses(self):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = self.remote_payload
+
+        with patch("apps.core.identity.requests.get", return_value=mock_resp) as mock_get:
+            first = fetch_link_profile_by_did(self.did)
+            second = fetch_link_profile_by_did(self.did)
+            self.assertEqual(mock_get.call_count, 1)
+            self.assertEqual(first["avatar_url"], "https://cdn.iyou.me/link_avatar.png")
+            self.assertEqual(second["banner_url"], "https://cdn.iyou.me/link_banner.png")
+            self.assertEqual(second["bio"], "Sovereign bio from iyou_link")
+
+            refreshed = fetch_link_profile_by_did(self.did, force_refresh=True)
+            self.assertEqual(mock_get.call_count, 2)
+            self.assertEqual(refreshed["display_name"], "Link Display Name")
+
+        miss_did = "did:key:z6Mkmissingdeck00000000000000000000000000000002"
+        not_found = MagicMock()
+        not_found.status_code = 404
+        with patch("apps.core.identity.requests.get", return_value=not_found) as mock_miss:
+            self.assertIsNone(fetch_link_profile_by_did(miss_did))
+            self.assertIsNone(fetch_link_profile_by_did(miss_did))
+            self.assertEqual(mock_miss.call_count, 1)
+
+    @override_settings(IYOU_LINK_BY_DID_ENABLED=True, IYOU_LINK_BASE_URL="https://link.iyou.me")
+    def test_hydrate_deck_from_link_fills_blanks_without_clobbering_local_overrides(self):
+        self.deck.display_name = "Local WUN Name"
+        self.deck.save(update_fields=["display_name"])
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = self.remote_payload
+
+        with patch("apps.core.identity.requests.get", return_value=mock_resp):
+            hydrate_deck_from_link(self.did, deck=self.deck)
+
+        self.deck.refresh_from_db()
+        self.assertEqual(self.deck.display_name, "Local WUN Name")
+        self.assertEqual(self.deck.headline, "Sovereign bio from iyou_link")
+        self.assertEqual(self.deck.avatar_url, "https://cdn.iyou.me/link_avatar.png")
+        self.assertEqual(self.deck.banner_url, "https://cdn.iyou.me/link_banner.png")
+
+    def test_profile_view_inherits_blank_fields_from_iyou_link(self):
+        with (
+            patch("apps.core.views.fetch_link_profile_by_did", return_value=self.remote_payload) as mock_fetch,
+            patch("apps.core.views.relay_req", return_value={}),
+        ):
+            response = self.client.get("/profile/inheritme/")
+
+        self.assertEqual(response.status_code, 200)
+        mock_fetch.assert_called_once_with(self.did)
+        self.assertContains(response, "Link Display Name")
+        self.assertContains(response, "Sovereign bio from iyou_link")
+        self.assertContains(response, "https://cdn.iyou.me/link_avatar.png")
+        self.assertContains(response, "https://cdn.iyou.me/link_banner.png")
+
+    def test_profile_view_local_wun_overrides_win_over_iyou_link(self):
+        self.deck.display_name = "Custom WUN Persona"
+        self.deck.headline = "Custom WUN Bio"
+        self.deck.avatar_url = "https://cdn.iyou.me/wun_only_avatar.png"
+        self.deck.banner_url = "https://cdn.iyou.me/wun_only_banner.png"
+        self.deck.save()
+
+        with (
+            patch("apps.core.views.fetch_link_profile_by_did", return_value=self.remote_payload) as mock_fetch,
+            patch("apps.core.views.relay_req", return_value={}),
+        ):
+            response = self.client.get("/profile/inheritme/")
+
+        self.assertEqual(response.status_code, 200)
+        mock_fetch.assert_not_called()
+        self.assertContains(response, "Custom WUN Persona")
+        self.assertContains(response, "Custom WUN Bio")
+        self.assertContains(response, "https://cdn.iyou.me/wun_only_avatar.png")
+        self.assertContains(response, "https://cdn.iyou.me/wun_only_banner.png")
+        self.assertNotContains(response, "https://cdn.iyou.me/link_avatar.png")
+
+    def test_profile_view_partial_override_merges_with_iyou_link(self):
+        self.deck.display_name = "Custom WUN Name"
+        self.deck.avatar_url = "https://cdn.iyou.me/wun_only_avatar.png"
+        self.deck.save(update_fields=["display_name", "avatar_url"])
+
+        with (
+            patch("apps.core.views.fetch_link_profile_by_did", return_value=self.remote_payload),
+            patch("apps.core.views.relay_req", return_value={}),
+        ):
+            response = self.client.get("/profile/inheritme/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Custom WUN Name")
+        self.assertContains(response, "https://cdn.iyou.me/wun_only_avatar.png")
+        self.assertContains(response, "Sovereign bio from iyou_link")
+        self.assertContains(response, "https://cdn.iyou.me/link_banner.png")
+        self.assertNotContains(response, "https://cdn.iyou.me/link_avatar.png")
+
+    @override_settings(IYOU_LINK_BY_DID_ENABLED=True, IYOU_LINK_BASE_URL="https://link.iyou.me")
+    def test_profile_view_fails_open_when_iyou_link_times_out_or_500s(self):
+        with (
+            patch("apps.core.identity.requests.get", side_effect=TimeoutError("link down")),
+            patch("apps.core.views.relay_req", return_value={}),
+        ):
+            resp_timeout = self.client.get("/profile/inheritme/")
+        self.assertEqual(resp_timeout.status_code, 200)
+
+        cache.clear()
+        err_resp = MagicMock()
+        err_resp.status_code = 500
+        with (
+            patch("apps.core.identity.requests.get", return_value=err_resp),
+            patch("apps.core.views.relay_req", return_value={}),
+        ):
+            resp_500 = self.client.get("/profile/inheritme/")
+        self.assertEqual(resp_500.status_code, 200)
+
+    def test_api_sync_profile_from_link_updates_deck_and_session(self):
+        self.deck.display_name = "Old WUN Name"
+        self.deck.avatar_url = "https://cdn.iyou.me/old_avatar.png"
+        self.deck.save(update_fields=["display_name", "avatar_url"])
+        self.client.force_login(self.user)
+
+        with patch("apps.core.views.fetch_link_profile_by_did", return_value=self.remote_payload) as mock_fetch:
+            resp = self.client.post(reverse("api_sync_profile_from_link"))
+
+        self.assertEqual(resp.status_code, 200)
+        mock_fetch.assert_called_once_with(self.did, force_refresh=True)
+        payload = resp.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["synced"]["display_name"], "Link Display Name")
+        self.assertEqual(payload["synced"]["bio"], "Sovereign bio from iyou_link")
+        self.assertEqual(payload["synced"]["avatar_url"], "https://cdn.iyou.me/link_avatar.png")
+        self.assertEqual(payload["synced"]["banner_url"], "https://cdn.iyou.me/link_banner.png")
+
+        self.deck.refresh_from_db()
+        self.assertEqual(self.deck.display_name, "Link Display Name")
+        self.assertEqual(self.deck.headline, "Sovereign bio from iyou_link")
+        self.assertEqual(self.deck.avatar_url, "https://cdn.iyou.me/link_avatar.png")
+        self.assertEqual(self.deck.banner_url, "https://cdn.iyou.me/link_banner.png")
+
+        session = self.client.session
+        self.assertEqual(session["user_avatar_url"], "https://cdn.iyou.me/link_avatar.png")
+        self.assertEqual(session["user_display_name"], "Link Display Name")
+
+    def test_api_sync_profile_from_link_returns_404_when_absent_and_405_on_get(self):
+        self.client.force_login(self.user)
+        get_resp = self.client.get(reverse("api_sync_profile_from_link"))
+        self.assertEqual(get_resp.status_code, 405)
+
+        with patch("apps.core.views.fetch_link_profile_by_did", return_value=None):
+            post_resp = self.client.post(reverse("api_sync_profile_from_link"))
+        self.assertEqual(post_resp.status_code, 404)
+        self.assertFalse(post_resp.json()["ok"])
+
+    def test_dashboard_renders_sync_look_from_link_button_and_caption(self):
+        self.client.force_login(self.user)
+        with patch("apps.core.views.relay_req", return_value={}):
+            resp = self.client.get(reverse("dashboard"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="btn-sync-look-from-link"')
+        self.assertContains(resp, "Sync Look from iyou_link")
+        self.assertContains(resp, "Blank avatar, banner, and bio fields automatically inherit from your iyou_link card.")
+        self.assertContains(resp, "/api/profile/sync-from-link/")

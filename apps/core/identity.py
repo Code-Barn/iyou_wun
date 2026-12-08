@@ -42,6 +42,8 @@ CACHE_TTL = 300
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _LINK_BY_DID_TIMEOUT = 1.5
+_LINK_BY_DID_CACHE_TTL = 120
+_LINK_BY_DID_MISS_TTL = 60
 
 
 def _parse_persona_level(value):
@@ -54,28 +56,40 @@ def _parse_persona_level(value):
     return parsed if parsed >= 1 else None
 
 
-def fetch_deck_by_did(did: str) -> dict:
-    """Fail-open GET ``{IYOU_LINK_BASE_URL}/api/deck/by-did/<did>/`` (1.5s timeout).
+def _normalize_link_by_did_payload(data: dict) -> dict:
+    raw_handle = data.get("handle")
+    handle = raw_handle.strip().lstrip("@").lower() if isinstance(raw_handle, str) and raw_handle.strip() else ""
+    raw_nip05 = data.get("nip05")
+    nip05 = raw_nip05.strip() if isinstance(raw_nip05, str) and raw_nip05.strip() else ""
+    raw_display = data.get("display_name")
+    display_name = raw_display.strip() if isinstance(raw_display, str) and raw_display.strip() else ""
+    raw_bio = data.get("bio") if isinstance(data.get("bio"), str) and data.get("bio").strip() else data.get("headline")
+    bio = raw_bio.strip() if isinstance(raw_bio, str) and raw_bio.strip() else ""
+    raw_avatar = data.get("avatar_url")
+    avatar_url = raw_avatar.strip() if isinstance(raw_avatar, str) and raw_avatar.strip() else ""
+    raw_banner = data.get("banner_url")
+    banner_url = raw_banner.strip() if isinstance(raw_banner, str) and raw_banner.strip() else ""
+    raw_pk = str(data.get("nostr_pubkey_hex") or data.get("nostr_pubkey") or "").strip().lower()
+    nostr_pubkey_hex = raw_pk if _HEX64_RE.fullmatch(raw_pk) else ""
+    return {
+        "handle": handle,
+        "nip05": nip05,
+        "display_name": display_name,
+        "bio": bio,
+        "avatar_url": avatar_url,
+        "banner_url": banner_url,
+        "nostr_pubkey_hex": nostr_pubkey_hex,
+    }
 
-    Returns a normalized dict with ``handle``, ``nip05``, ``display_name``,
-    ``avatar_url``, ``nostr_pubkey_hex`` (validated 64-hex or ""), and
-    ``persona_level`` (int >= 1 or None), or ``{}`` on disabled/404/timeout/error.
-    """
-    if not did or not isinstance(did, str):
-        return {}
-    clean_did = did.strip()
-    if not clean_did:
-        return {}
-    if not getattr(settings, "IYOU_LINK_BY_DID_ENABLED", True):
-        return {}
 
+def _request_link_by_did_raw(clean_did: str) -> dict | None:
     base_url = getattr(
         settings,
         "IYOU_LINK_BASE_URL",
         os.getenv("IYOU_LINK_BASE_URL", "https://link.iyou.me"),
     )
     if not base_url:
-        return {}
+        return None
 
     url = f"{str(base_url).rstrip('/')}/api/deck/by-did/{quote(clean_did, safe=':')}/"
     try:
@@ -85,41 +99,83 @@ def fetch_deck_by_did(did: str) -> dict:
             timeout=_LINK_BY_DID_TIMEOUT,
         )
         if getattr(response, "status_code", None) != 200:
-            return {}
+            return None
         data = response.json()
         if not isinstance(data, dict):
-            return {}
+            return None
+        return data
     except Exception as exc:
         logger.debug("iyou_link by-did lookup skipped for %s: %s", clean_did, exc)
+        return None
+
+
+def fetch_link_profile_by_did(user_did: str, *, force_refresh: bool = False) -> dict | None:
+    """Cached, fail-open GET ``{IYOU_LINK_BASE_URL}/api/deck/by-did/<did>/`` (1.5s timeout).
+
+    Returns normalized ``{"handle", "nip05", "display_name", "bio", "avatar_url",
+    "banner_url", "nostr_pubkey_hex"}`` on 200, or ``None`` when disabled, missing,
+    or unreachable. Valid payloads are cached for 120s; misses/errors cache a
+    sentinel for 60s.
+    """
+    if not user_did or not isinstance(user_did, str):
+        return None
+    clean_did = user_did.strip()
+    if not clean_did:
+        return None
+    if getattr(settings, "IYOU_LINK_BY_DID_ENABLED", True) is False:
+        return None
+
+    cache_key = f"iyou_link:by_did:{clean_did}"
+    if not force_refresh:
+        cached = cache.get(cache_key)
+        if isinstance(cached, dict):
+            if cached.get("_miss"):
+                return None
+            return dict(cached)
+
+    raw = _request_link_by_did_raw(clean_did)
+    if raw is None:
+        cache.set(cache_key, {"_miss": True}, timeout=_LINK_BY_DID_MISS_TTL)
+        return None
+
+    payload = _normalize_link_by_did_payload(raw)
+    cache.set(cache_key, payload, timeout=_LINK_BY_DID_CACHE_TTL)
+    return dict(payload)
+
+
+def fetch_deck_by_did(did: str) -> dict:
+    """Fail-open GET ``{IYOU_LINK_BASE_URL}/api/deck/by-did/<did>/`` (1.5s timeout).
+
+    Returns a normalized dict with ``handle``, ``nip05``, ``display_name``,
+    ``bio``, ``avatar_url``, ``banner_url``, ``nostr_pubkey_hex`` (validated
+    64-hex or ""), and ``persona_level`` (int >= 1 or None), or ``{}`` on
+    disabled/404/timeout/error.
+    """
+    if not did or not isinstance(did, str):
+        return {}
+    clean_did = did.strip()
+    if not clean_did:
+        return {}
+    if getattr(settings, "IYOU_LINK_BY_DID_ENABLED", True) is False:
         return {}
 
-    raw_handle = data.get("handle")
-    handle = raw_handle.strip().lstrip("@").lower() if isinstance(raw_handle, str) and raw_handle.strip() else ""
-    raw_nip05 = data.get("nip05")
-    nip05 = raw_nip05.strip() if isinstance(raw_nip05, str) and raw_nip05.strip() else ""
-    raw_display = data.get("display_name")
-    display_name = raw_display.strip() if isinstance(raw_display, str) and raw_display.strip() else ""
-    raw_avatar = data.get("avatar_url")
-    avatar_url = raw_avatar.strip() if isinstance(raw_avatar, str) and raw_avatar.strip() else ""
-    raw_pk = str(data.get("nostr_pubkey_hex") or data.get("nostr_pubkey") or "").strip().lower()
-    nostr_pubkey_hex = raw_pk if _HEX64_RE.fullmatch(raw_pk) else ""
-    persona_level = _parse_persona_level(data.get("persona_level") or data.get("derivation_level"))
+    raw = _request_link_by_did_raw(clean_did)
+    if raw is None:
+        return {}
 
-    return {
-        "handle": handle,
-        "nip05": nip05,
-        "display_name": display_name,
-        "avatar_url": avatar_url,
-        "nostr_pubkey_hex": nostr_pubkey_hex,
-        "persona_level": persona_level,
-    }
+    payload = _normalize_link_by_did_payload(raw)
+    cache.set(f"iyou_link:by_did:{clean_did}", payload, timeout=_LINK_BY_DID_CACHE_TTL)
+    payload["persona_level"] = _parse_persona_level(raw.get("persona_level") or raw.get("derivation_level"))
+    return payload
 
 
 def hydrate_deck_from_link(did: str, deck=None, request=None) -> dict:
     """Hydrate a local ``UserLinkDeck`` and/or Django session from ``iyou_link``.
 
     Fail-open: network timeouts, non-200 responses, and DB handle collisions
-    never block login or page rendering.
+    never block login or page rendering. Populates blank look fields
+    (``display_name``, ``headline``/``bio``, ``avatar_url``, ``banner_url``)
+    without overwriting non-empty local WUN overrides.
     """
     info = fetch_deck_by_did(did)
     now_ts = int(time.time())
@@ -153,14 +209,20 @@ def hydrate_deck_from_link(did: str, deck=None, request=None) -> dict:
         deck.nostr_pubkey = info["nostr_pubkey_hex"]
         update_fields.append("nostr_pubkey")
     if info["nip05"] and not deck.nip05:
-        deck.nip05 = info["nip05"][:255]
+        deck.nip05 = info["nip05"][:300]
         update_fields.append("nip05")
     if info["display_name"] and not deck.display_name:
-        deck.display_name = info["display_name"][:80]
+        deck.display_name = info["display_name"][:100]
         update_fields.append("display_name")
+    if info["bio"] and not deck.headline:
+        deck.headline = info["bio"][:160]
+        update_fields.append("headline")
     if info["avatar_url"] and not deck.avatar_url:
-        deck.avatar_url = info["avatar_url"]
+        deck.avatar_url = info["avatar_url"][:2048]
         update_fields.append("avatar_url")
+    if info["banner_url"] and not deck.banner_url:
+        deck.banner_url = info["banner_url"][:2048]
+        update_fields.append("banner_url")
 
     if update_fields:
         update_fields.append("updated_at")

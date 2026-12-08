@@ -164,12 +164,21 @@
                      class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-500" />
             </div>
 
-            <div class="pt-2 flex items-center gap-3">
-              <button type="submit" id="profileSaveBtn" class="px-5 py-2.5 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-mono font-semibold transition shadow-sm">
-                <span id="profileBtnText">Publish Profile</span>
-                <span id="profileBtnLoading" class="hidden">Waiting for Signature...</span>
-              </button>
-              <span id="profileStatus" class="text-xs font-mono text-slate-400 hidden"></span>
+            <div class="pt-2 space-y-2">
+              <div class="flex flex-wrap items-center gap-3">
+                <button type="submit" id="profileSaveBtn" class="px-5 py-2.5 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-xs font-mono font-semibold transition shadow-sm">
+                  <span id="profileBtnText">Publish Profile</span>
+                  <span id="profileBtnLoading" class="hidden">Waiting for Signature...</span>
+                </button>
+                <button type="button" id="btn-sync-look-from-link" onclick="syncLookFromLink()"
+                        class="px-4 py-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-mono font-semibold transition">
+                  ↻ Sync Look from iyou_link
+                </button>
+                <span id="profileStatus" class="text-xs font-mono text-slate-400 hidden"></span>
+              </div>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                Blank avatar, banner, and bio fields automatically inherit from your iyou_link card. Customize here to override for iyou_wun only, or sync anytime.
+              </p>
             </div>
           </form>
         </div>
@@ -1015,6 +1024,58 @@
 
   function publishProfile() {
     return editProfile();
+  }
+
+  function syncLookFromLink() {
+    var btn = document.getElementById("btn-sync-look-from-link");
+    var csrfToken = document.querySelector("[name=csrfmiddlewaretoken]")
+      ? document.querySelector("[name=csrfmiddlewaretoken]").value
+      : "";
+    var defaultLabel = "↻ Sync Look from iyou_link";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "↻ Syncing...";
+    }
+    fetch("/api/profile/sync-from-link/", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken
+      },
+      credentials: "same-origin"
+    })
+      .then(function (r) {
+        return r.json().then(function (data) {
+          return { ok: r.ok, data: data };
+        });
+      })
+      .then(function (res) {
+        if (!res.ok || !res.data || !res.data.ok) {
+          var errMsg = (res.data && res.data.error) || "Could not sync look from iyou_link.";
+          if (typeof showToast === "function") showToast(errMsg, true);
+          return;
+        }
+        var synced = res.data.synced || {};
+        var nameInput = document.getElementById("profileName");
+        var aboutInput = document.getElementById("profileAbout");
+        var picInput = document.getElementById("profilePicture");
+        var bannerInput = document.getElementById("profileBanner");
+        if (synced.display_name && nameInput) nameInput.value = synced.display_name;
+        if (synced.bio && aboutInput) aboutInput.value = synced.bio;
+        if (synced.avatar_url && picInput) picInput.value = synced.avatar_url;
+        if (synced.banner_url && bannerInput) bannerInput.value = synced.banner_url;
+        if (typeof updatePreview === "function") updatePreview();
+        if (typeof showToast === "function") showToast("Look synced from iyou_link ✓");
+      })
+      .catch(function () {
+        if (typeof showToast === "function") showToast("Could not reach iyou_link. Try again later.", true);
+      })
+      .finally(function () {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = defaultLabel;
+        }
+      });
   }
 
   function updatePreview() {

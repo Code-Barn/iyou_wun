@@ -57,6 +57,7 @@ from services.poly_client import PolyClient, PolyConnectionError
 from .did_kit import b58decode, get_node_signing_key, get_public_key_hex, issue_vc
 from .identity import (
     decorate_author_identity,
+    fetch_link_profile_by_did,
     get_ecosystem_pubkeys,
     hydrate_deck_from_link,
     invalidate_author_identity,
@@ -2347,6 +2348,81 @@ def api_save_profile(request):
         "profile": profile_data,
         "kind0_event": kind0_event,
     })
+
+
+@login_required
+def api_sync_profile_from_link(request):
+    """Explicitly sync avatar, banner, display_name, and bio from iyou_link."""
+    if request.method != "POST":
+        return JsonResponse({"error": "POST required"}, status=405)
+
+    link_data = fetch_link_profile_by_did(request.user.username, force_refresh=True)
+    if not link_data:
+        return JsonResponse(
+            {"ok": False, "error": "No public Link Deck found on iyou_link for this identity."},
+            status=404,
+        )
+
+    deck = UserLinkDeck.objects.filter(user=request.user).first()
+    if deck is None:
+        raw_handle = (link_data.get("handle") or "").strip().lower()
+        if not raw_handle or not HANDLE_PATTERN.match(raw_handle):
+            default_handle = request.user.username.split(":")[-1][:32] or "user"
+            raw_handle = re.sub(r"[^a-z0-9_-]", "", default_handle.lower()) or "user"
+            if len(raw_handle) < 3:
+                raw_handle = f"{raw_handle}_wun"
+        next_disc = (
+            UserLinkDeck.objects.filter(handle=raw_handle[:32]).aggregate(Max("discriminator"))["discriminator__max"]
+        )
+        discriminator = 0 if next_disc is None else next_disc + 1
+        deck = UserLinkDeck.objects.create(
+            user=request.user,
+            handle=raw_handle[:32],
+            discriminator=discriminator,
+            nostr_pubkey=link_data.get("nostr_pubkey_hex") or "",
+        )
+
+    synced = {}
+    update_fields = []
+    if link_data.get("display_name"):
+        deck.display_name = link_data["display_name"][:100]
+        update_fields.append("display_name")
+        synced["display_name"] = deck.display_name
+    if link_data.get("bio"):
+        deck.headline = link_data["bio"][:160]
+        update_fields.append("headline")
+        synced["bio"] = deck.headline
+    if link_data.get("avatar_url"):
+        deck.avatar_url = link_data["avatar_url"][:2048]
+        update_fields.append("avatar_url")
+        synced["avatar_url"] = deck.avatar_url
+    if link_data.get("banner_url"):
+        deck.banner_url = link_data["banner_url"][:2048]
+        update_fields.append("banner_url")
+        synced["banner_url"] = deck.banner_url
+    if link_data.get("nip05") and not deck.nip05:
+        deck.nip05 = link_data["nip05"][:300]
+        update_fields.append("nip05")
+    if link_data.get("nostr_pubkey_hex") and not re.fullmatch(r"[0-9a-fA-F]{64}", (deck.nostr_pubkey or "").strip()):
+        deck.nostr_pubkey = link_data["nostr_pubkey_hex"]
+        update_fields.append("nostr_pubkey")
+
+    if update_fields:
+        update_fields.append("updated_at")
+        deck.save(update_fields=update_fields)
+        if deck.nostr_pubkey:
+            invalidate_author_identity(deck.nostr_pubkey)
+            invalidate_ecosystem_cache()
+
+    if hasattr(request, "session"):
+        if synced.get("avatar_url"):
+            request.session["user_avatar_url"] = synced["avatar_url"]
+        if synced.get("display_name"):
+            request.session["user_display_name"] = synced["display_name"]
+        if hasattr(request.session, "modified"):
+            request.session.modified = True
+
+    return JsonResponse({"ok": True, "synced": synced})
 
 
 def npub_to_hex(npub_str):
@@ -4891,15 +4967,45 @@ class ProfileView(TemplateView):
         context["candidates_json"] = json.dumps(author_candidates)
 
         profile = {}
+        link_profile = None
 
         if owner_deck:
+            needs_link_fallback = not (
+                (getattr(owner_deck, "display_name", "") or "").strip()
+                and (owner_deck.headline or "").strip()
+                and (owner_deck.avatar_url or "").strip()
+                and (owner_deck.banner_url or "").strip()
+            )
+            if needs_link_fallback and owner_deck.user_id and owner_deck.user.username:
+                link_profile = fetch_link_profile_by_did(owner_deck.user.username)
+
+            resolved_display_name = (
+                (getattr(owner_deck, "display_name", "") or "").strip()
+                or ((link_profile or {}).get("display_name") or "").strip()
+            )
+            resolved_about = (
+                (owner_deck.headline or "").strip()
+                or ((link_profile or {}).get("bio") or "").strip()
+            )
+            resolved_picture = (
+                (owner_deck.avatar_url or "").strip()
+                or ((link_profile or {}).get("avatar_url") or "").strip()
+            )
+            resolved_banner = (
+                (owner_deck.banner_url or "").strip()
+                or ((link_profile or {}).get("banner_url") or "").strip()
+            )
+            resolved_nip05 = (
+                (getattr(owner_deck, "nip05", "") or "").strip()
+                or ((link_profile or {}).get("nip05") or "").strip()
+            )
             profile = {
-                "name": getattr(owner_deck, "display_name", "") or owner_deck.handle or "",
-                "display_name": getattr(owner_deck, "display_name", "") or "",
-                "about": owner_deck.headline or "",
-                "picture": owner_deck.avatar_url or "",
-                "banner": owner_deck.banner_url or "",
-                "nip05": getattr(owner_deck, "nip05", "") or "",
+                "name": resolved_display_name or owner_deck.handle or "",
+                "display_name": resolved_display_name,
+                "about": resolved_about,
+                "picture": resolved_picture,
+                "banner": resolved_banner,
+                "nip05": resolved_nip05,
                 "lud16": getattr(owner_deck, "lud16", "") or "",
             }
 
