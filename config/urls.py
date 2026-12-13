@@ -37,6 +37,7 @@ from apps.core.auth_pkce import (
     PKCEOIDCAuthenticationCallbackView,
     PKCEOIDCAuthenticationRequestView,
     PKCEOIDCLogoutView,
+    PKCEOIDCOfflineFallbackView,
 )
 from apps.core import views
 from django.views.i18n import set_language
@@ -50,6 +51,7 @@ urlpatterns = [
     path('oidc/authenticate/', PKCEOIDCAuthenticationRequestView.as_view(), name='oidc_authentication_init'),
     path('oidc/callback/', PKCEOIDCAuthenticationCallbackView.as_view(), name='oidc_authentication_callback'),
     path('oidc/logout/', PKCEOIDCLogoutView.as_view(), name='oidc_logout'),
+    path('oidc/offline-verify/', PKCEOIDCOfflineFallbackView.as_view(), name='oidc_offline_verify'),
     path('accounts/logout/', PKCEOIDCLogoutView.as_view(), name='logout'),
     path('logout/', PKCEOIDCLogoutView.as_view()),
     path('i18n/setlanguage/', set_language, name='set_language_alias'),

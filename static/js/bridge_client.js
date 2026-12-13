@@ -2,8 +2,10 @@
  * bridge_client.js — Tauri Signing Bridge Client
  * Singleton WebSocket connection to the owner enclave bridge. The endpoint is
  * protocol-aware (wss://home.iyou.me:9001/ over HTTPS, ws://127.0.0.1:9001/ on
- * local dev) with a mutex state machine, a 15-second signature fallback modal,
- * and relay broadcast utilities.
+ * local dev) with an event-driven `_whenSocketOpen()` queue, mutex state
+ * machine, Promise-returning `signEvent()`, 60s governance ballot timeout,
+ * `enclave_lock_state` / `signing_pending` handlers, fallback modal, and relay
+ * broadcast utilities.
  *
  * Exposes: window.bridgeClient
  */
@@ -12,11 +14,14 @@
 
     var RELAY_BROADCAST_TIMEOUT = 3000;
     var CONNECTION_TIMEOUT = 5000;
-    var SOCKET_POLL_INTERVAL = 100;
-    var SOCKET_POLL_TIMEOUT = 6000;
+    var SOCKET_OPEN_TIMEOUT = 6000;
+    var OMNI_SIGN_TIMEOUT_MS = 60000;
     var ALIAS_DEBOUNCE_MS = 200;
-    var ALIAS_CONNECT_POLL_MAX_ATTEMPTS = 60;
+    var MAX_RESOLVE_KEYS = 256;
     var PERSONA_QUERY_TIMEOUT_MS = 2500;
+    var WUN_RELAYS_KEY = "wun_relays";
+    var WUN_ACTIVE_PERSONA_KEY = "wun_active_persona";
+    var WUN_DASHBOARD_TAB_KEY = "wun_dashboard_active_tab";
 
     // Protocol-aware owner-enclave bridge endpoint. Over HTTPS the browser
     // forbids mixed-content ws:// so the hardened WSS port on home.iyou.me is
@@ -28,6 +33,7 @@
     // owner enclave has time to surface its approval prompt instead of the
     // client aborting prematurely (aligned with feed_interactions.js).
     var SIGN_TIMEOUT_MS = 15000;
+    var SIGN_EVENT_TIMEOUT_MS = SIGN_TIMEOUT_MS;
 
     // The sovereign local relay (ws://127.0.0.1:9003) is only included on a local
     // HTTP dev origin; over HTTPS we rely solely on the secure public pool.
@@ -92,10 +98,12 @@
         if (typeof window !== "undefined" && window.relayPool && typeof window.relayPool.getRelays === "function") {
             return sanitizeRelays(window.relayPool.getRelays());
         }
-        var stored = localStorage.getItem("wun_relays");
-        if (stored) {
-            try { return sanitizeRelays(JSON.parse(stored)); } catch (e) { /* ignore */ }
-        }
+        try {
+            var stored = localStorage.getItem(WUN_RELAYS_KEY);
+            if (stored) {
+                return sanitizeRelays(JSON.parse(stored));
+            }
+        } catch (e) { /* ignore */ }
         return sanitizeRelays(DEFAULT_RELAYS);
     }
 
@@ -109,7 +117,9 @@
     }
 
     function setRelays(list) {
-        localStorage.setItem("wun_relays", JSON.stringify(list));
+        try {
+            localStorage.setItem(WUN_RELAYS_KEY, JSON.stringify(list));
+        } catch (e) { /* ignore */ }
     }
 
     function uuidv4() {
@@ -120,6 +130,64 @@
 
     function isHex64(str) {
         return typeof str === "string" && /^[0-9a-fA-F]{64}$/.test(str);
+    }
+
+    // ---------- Pure-JS NIP-19 Bech32 hexToNpub() (zero dependencies) ----------
+
+    var BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    var BECH32_GENERATORS = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+
+    function bech32Polymod(values) {
+        var chk = 1;
+        for (var i = 0; i < values.length; i++) {
+            var top = chk >>> 25;
+            chk = ((chk & 0x1ffffff) << 5) ^ values[i];
+            for (var j = 0; j < 5; j++) {
+                if ((top >>> j) & 1) chk ^= BECH32_GENERATORS[j];
+            }
+        }
+        return chk >>> 0;
+    }
+
+    function bech32HrpExpand(hrp) {
+        var out = [];
+        for (var i = 0; i < hrp.length; i++) out.push(hrp.charCodeAt(i) >>> 5);
+        out.push(0);
+        for (var k = 0; k < hrp.length; k++) out.push(hrp.charCodeAt(k) & 31);
+        return out;
+    }
+
+    function hexToNpub(pubkeyHex) {
+        if (typeof pubkeyHex !== "string") return "";
+        var clean = pubkeyHex.trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(clean)) return "";
+        var data5 = [];
+        var acc = 0;
+        var bits = 0;
+        for (var i = 0; i < 64; i += 2) {
+            var byteVal = parseInt(clean.slice(i, i + 2), 16);
+            acc = ((acc << 8) | byteVal) & 0xfff;
+            bits += 8;
+            while (bits >= 5) {
+                bits -= 5;
+                data5.push((acc >>> bits) & 31);
+            }
+        }
+        if (bits > 0) {
+            data5.push((acc << (5 - bits)) & 31);
+        }
+        var values = bech32HrpExpand("npub").concat(data5, [0, 0, 0, 0, 0, 0]);
+        var polymod = (bech32Polymod(values) ^ 1) >>> 0;
+        var checksum = [];
+        for (var c = 0; c < 6; c++) {
+            checksum.push((polymod >>> (5 * (5 - c))) & 31);
+        }
+        var combined = data5.concat(checksum);
+        var out = "npub1";
+        for (var idx = 0; idx < combined.length; idx++) {
+            out += BECH32_CHARSET.charAt(combined[idx]);
+        }
+        return out;
     }
 
     function bytesToBase64(bytes) {
@@ -242,20 +310,26 @@
         this.isProcessing = false;
         this.pendingSignedPayload = null;
         this._onMessage = null;
-        this._pendingSignRequests = new Map();  // reqId -> { reqId, resolve, event, fallbackTimer }
-        this._signResolvers = [];               // FIFO fallback queue
-        // Project Zero Trust Lens alias store (purely in-memory, never persisted)
-        this._aliasCache = new Map();          // normalized key -> { nickname, trust_level, badge } | null
+        this._openWaiters = [];                // event-driven socket.onopen waiter queue
+        this._signResolvers = [];              // pending sign_event request entries
+        this._omniSignResolvers = [];          // pending OMNI_SIGN_REQUEST ballot entries
+        this._credResolvers = [];              // pending POLY_CREDENTIAL_REQUEST entries
+        this._enclaveLocked = false;           // latest enclave_lock_state push frame
+        this._enclaveLockState = null;         // normalized lock-state metadata
+        this._signingPending = null;           // active signing_pending push frame metadata
+        this.SOCKET_OPEN_TIMEOUT = SOCKET_OPEN_TIMEOUT;
+        this.OMNI_SIGN_TIMEOUT_MS = OMNI_SIGN_TIMEOUT_MS;
+        // Project Zero Trust Lens alias store (strictly in-memory Map, never persisted)
+        this._aliasCache = new Map();          // normalized key -> { nickname, trust_level, badge, is_blocked } | null
         this._aliasQueue = new Set();          // normalized keys awaiting dispatch
-        this._aliasWaiters = [];               // pending Promise resolve callbacks
-        this._aliasPendingBatches = [];        // FIFO of { keys, waiters } sent over the wire
+        this._aliasInFlight = new Map();       // normalized key -> Promise<entry | null> (single-flight dedupe)
+        this._aliasInFlightResolvers = new Map(); // normalized key -> [resolve callbacks]
+        this._aliasPendingBatches = [];        // FIFO of { keys } sent over the wire
         this._aliasTimer = null;
         this._personaQueryTimer = null;        // enclave persona list query timeout
         this._personaQueryActive = false;      // waiting on an enclave persona list response
         this._isSwitchingPersona = false;      // in-flight mutex lock for /api/auth/persona-switch/
         this._lastSwitchedProfileId = null;    // frame deduplication cache
-        this._omniSignResolvers = [];          // pending OMNI_SIGN_REQUEST resolvers
-        this._credResolvers = [];              // pending POLY_CREDENTIAL_REQUEST resolvers
         this._initLifecycle();
     }
 
@@ -294,39 +368,62 @@
 
     /**
      * Resolve peer aliases via the iyou_home Contact Enclave bridge.
-     * Returns a Promise resolving to a matches dictionary keyed by the
-     * normalized queried pubkey: { "<key>": { nickname, trust_level, badge } }.
-     * Keys absent from the result were unknown to the enclave (negative-cached).
+     * Single-flight batched (chunks <= 256 keys per RESOLVE_PEER_ALIASES frame)
+     * with strictly in-memory Map caching (never persisted to Web Storage).
+     * Returns a Promise resolving to { "<normalizedKey>": { nickname, trust_level, badge, is_blocked } }.
      */
     TauriBridgeClient.prototype.resolvePeerAliases = function (pubkeys) {
         var self = this;
         var tokens = Array.isArray(pubkeys) ? pubkeys : [pubkeys];
+        var requested = [];
+        var seenReq = new Set();
         var hits = {};
-        var misses = [];
+        var pendingPromises = [];
 
         tokens.forEach(function (raw) {
             var key = self._normalizeAliasKey(raw);
-            if (!key) return;
+            if (!key || seenReq.has(key)) return;
+            seenReq.add(key);
+            requested.push(key);
+
             if (self._aliasCache.has(key)) {
                 var cached = self._aliasCache.get(key);
                 if (cached) hits[key] = cached;
-            } else {
-                self._aliasQueue.add(key);
-                misses.push(key);
+                return;
             }
+
+            if (self._aliasInFlight.has(key)) {
+                pendingPromises.push(self._aliasInFlight.get(key));
+                return;
+            }
+
+            var p = new Promise(function (resolve) {
+                var list = self._aliasInFlightResolvers.get(key) || [];
+                list.push(resolve);
+                self._aliasInFlightResolvers.set(key, list);
+            });
+            self._aliasInFlight.set(key, p);
+            self._aliasQueue.add(key);
+            pendingPromises.push(p);
         });
 
-        if (misses.length === 0) {
+        if (pendingPromises.length === 0) {
             return Promise.resolve(hits);
         }
 
-        return new Promise(function (resolve) {
-            self._aliasWaiters.push(resolve);
-            if (self._aliasTimer === null) {
-                self._aliasTimer = setTimeout(function () {
-                    self._flushAliasQueue();
-                }, ALIAS_DEBOUNCE_MS);
-            }
+        if (this._aliasQueue.size > 0 && this._aliasTimer === null) {
+            this._aliasTimer = setTimeout(function () {
+                self._flushAliasQueue();
+            }, ALIAS_DEBOUNCE_MS);
+        }
+
+        return Promise.all(pendingPromises).then(function () {
+            var merged = {};
+            requested.forEach(function (key) {
+                var entry = self._aliasCache.get(key);
+                if (entry) merged[key] = entry;
+            });
+            return merged;
         });
     };
 
@@ -334,46 +431,61 @@
         return this._aliasPendingBatches.length > 0;
     };
 
+    TauriBridgeClient.prototype._settleAliasKey = function (key, value) {
+        if (value !== undefined) {
+            this._aliasCache.set(key, value);
+        }
+        var resolvers = this._aliasInFlightResolvers.get(key) || [];
+        this._aliasInFlightResolvers.delete(key);
+        this._aliasInFlight.delete(key);
+        resolvers.forEach(function (fn) {
+            try { fn(value || null); } catch (e) { /* ignore */ }
+        });
+    };
+
     TauriBridgeClient.prototype._flushAliasQueue = function () {
         this._aliasTimer = null;
         var self = this;
-        var keys = Array.from(this._aliasQueue);
+        var allKeys = Array.from(this._aliasQueue);
         this._aliasQueue.clear();
 
-        var waiters = this._aliasWaiters.splice(0, this._aliasWaiters.length);
-        if (keys.length === 0) {
-            waiters.forEach(function (w) { w({}); });
-            return;
+        if (allKeys.length === 0) return;
+
+        // Chunk strictly to <= MAX_RESOLVE_KEYS (256) per wire frame
+        var chunks = [];
+        for (var i = 0; i < allKeys.length; i += MAX_RESOLVE_KEYS) {
+            chunks.push(allKeys.slice(i, i + MAX_RESOLVE_KEYS));
         }
 
-        this._aliasPendingBatches.push({ keys: keys, waiters: waiters });
+        chunks.forEach(function (keys) {
+            self._aliasPendingBatches.push({ keys: keys });
+        });
 
-        var dispatch = function () {
-            try {
-                self.socket.send(JSON.stringify({ type: "RESOLVE_PEER_ALIASES", pubkeys: keys }));
-            } catch (err) {
-                console.error("Failed to send RESOLVE_PEER_ALIASES:", err);
-                self._failAliasBatch(self._dequeueAliasBatch(keys));
-            }
+        var dispatchAll = function () {
+            chunks.forEach(function (keys) {
+                try {
+                    self.socket.send(JSON.stringify({ type: "RESOLVE_PEER_ALIASES", pubkeys: keys }));
+                } catch (err) {
+                    console.error("Failed to send RESOLVE_PEER_ALIASES:", err);
+                    self._failAliasBatch(self._dequeueAliasBatch(keys));
+                }
+            });
         };
 
         if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-            dispatch();
+            dispatchAll();
             return;
         }
 
-        this.connect();
-        var attempts = 0;
-        var pollSocket = setInterval(function () {
-            attempts++;
-            if (self.socket && self.socket.readyState === WebSocket.OPEN) {
-                clearInterval(pollSocket);
-                dispatch();
-            } else if (attempts >= ALIAS_CONNECT_POLL_MAX_ATTEMPTS) {
-                clearInterval(pollSocket);
-                self._failAliasBatch(self._dequeueAliasBatch(keys));
-            }
-        }, SOCKET_POLL_INTERVAL);
+        this._whenSocketOpen(SOCKET_OPEN_TIMEOUT)
+            .then(function () {
+                dispatchAll();
+            })
+            .catch(function () {
+                chunks.forEach(function (keys) {
+                    self._failAliasBatch(self._dequeueAliasBatch(keys));
+                });
+            });
     };
 
     TauriBridgeClient.prototype._dequeueAliasBatch = function (keys) {
@@ -388,9 +500,11 @@
     };
 
     TauriBridgeClient.prototype._failAliasBatch = function (batch) {
-        if (!batch || !batch.waiters) return;
-        batch.waiters.forEach(function (w) {
-            try { w({}); } catch (e) { /* ignore */ }
+        if (!batch || !batch.keys) return;
+        var self = this;
+        batch.keys.forEach(function (key) {
+            // Do not negative-cache on transport failure so later reconnects can retry
+            self._settleAliasKey(key, undefined);
         });
     };
 
@@ -398,30 +512,40 @@
         var self = this;
         var matches = message.matches || {};
         var unknown = message.unknown || [];
-        var waiters = [];
+        var settled = new Set();
 
         Object.keys(matches).forEach(function (key) {
             var normalized = self._normalizeAliasKey(key);
-            self._aliasCache.set(normalized, matches[key]);
+            settled.add(normalized);
+            self._settleAliasKey(normalized, matches[key]);
         });
         unknown.forEach(function (key) {
-            self._aliasCache.set(self._normalizeAliasKey(key), null);
+            var normalized = self._normalizeAliasKey(key);
+            settled.add(normalized);
+            self._settleAliasKey(normalized, null);
         });
 
         var batch = this._aliasPendingBatches.shift();
-        if (batch && batch.waiters) {
-            waiters = batch.waiters;
-        } else {
-            waiters = this._aliasWaiters.splice(0, this._aliasWaiters.length);
+        if (batch && batch.keys) {
+            batch.keys.forEach(function (key) {
+                if (!settled.has(key)) {
+                    self._settleAliasKey(key, null);
+                }
+            });
         }
-        waiters.forEach(function (w) {
-            try { w(matches); } catch (e) { /* ignore */ }
-        });
     };
 
     TauriBridgeClient.prototype.clearAliasCache = function () {
+        var self = this;
+        if (this._aliasTimer) {
+            clearTimeout(this._aliasTimer);
+            this._aliasTimer = null;
+        }
+        var inFlightKeys = Array.from(this._aliasInFlightResolvers.keys());
+        inFlightKeys.forEach(function (k) { self._settleAliasKey(k, undefined); });
         this._aliasCache.clear();
         this._aliasQueue.clear();
+        this._aliasPendingBatches = [];
     };
 
     TauriBridgeClient.prototype.getBridgeUrl = function () {
@@ -436,6 +560,60 @@
         return BRIDGE_URL;
     };
 
+    TauriBridgeClient.prototype._resolveOpenWaiters = function (socket) {
+        if (!this._openWaiters || !this._openWaiters.length) return;
+        var waiters = this._openWaiters.splice(0, this._openWaiters.length);
+        waiters.forEach(function (w) {
+            if (w.timer) clearTimeout(w.timer);
+            try { w.resolve(socket); } catch (e) { /* ignore */ }
+        });
+    };
+
+    TauriBridgeClient.prototype._rejectOpenWaiters = function (err) {
+        if (!this._openWaiters || !this._openWaiters.length) return;
+        var error = (err instanceof Error) ? err : new Error(String(err || "Bridge WebSocket failed to open"));
+        var waiters = this._openWaiters.splice(0, this._openWaiters.length);
+        waiters.forEach(function (w) {
+            if (w.timer) clearTimeout(w.timer);
+            try { w.reject(error); } catch (e) { /* ignore */ }
+        });
+    };
+
+    /**
+     * Event-driven socket readiness helper backed by `_openWaiters`.
+     * Resolves immediately when the socket is already OPEN; otherwise initiates
+     * `connect()` and settles when `socket.onopen`, `socket.onerror`, or the
+     * timeout fires (no interval polling).
+     */
+    TauriBridgeClient.prototype._whenSocketOpen = function (timeoutMs) {
+        var self = this;
+        var limit = (typeof timeoutMs === "number" && timeoutMs > 0) ? timeoutMs : SOCKET_OPEN_TIMEOUT;
+
+        if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+            return Promise.resolve(this.socket);
+        }
+
+        return new Promise(function (resolve, reject) {
+            var waiter = {
+                resolve: resolve,
+                reject: reject,
+                timer: null
+            };
+            waiter.timer = setTimeout(function () {
+                var idx = self._openWaiters.indexOf(waiter);
+                if (idx !== -1) self._openWaiters.splice(idx, 1);
+                reject(new Error("Bridge WebSocket open timed out after " + limit + "ms"));
+            }, limit);
+
+            self._openWaiters.push(waiter);
+            self.connect();
+
+            if (self.socket && self.socket.readyState === WebSocket.OPEN) {
+                self._resolveOpenWaiters(self.socket);
+            }
+        });
+    };
+
     TauriBridgeClient.prototype.connect = function (onMessage) {
         this._onMessage = onMessage || null;
         this.hydrateCachedPersona();
@@ -444,7 +622,10 @@
 
         var self = this;
         var bridgeUrl = this.getBridgeUrl();
-        if (!bridgeUrl) return;
+        if (!bridgeUrl) {
+            this._rejectOpenWaiters(new Error("Bridge WebSocket URL is not configured"));
+            return;
+        }
 
         this.connectionLock = "CONNECTING";
         try {
@@ -454,6 +635,8 @@
                 if (!connected) {
                     self.connectionLock = "IDLE";
                     try { socket.close(); } catch (x) { /* ignore */ }
+                    self._rejectOpenWaiters(new Error("Bridge WebSocket connection timed out"));
+                    if (self.isProcessing) self.showFallbackModal();
                 }
             }, CONNECTION_TIMEOUT);
 
@@ -463,6 +646,7 @@
                 self.connectionLock = "OPEN";
                 self.socket = socket;
                 window.activeFeedSocket = socket;
+                self._resolveOpenWaiters(socket);
                 var bridgeStatusEl = document.getElementById("persona-bridge-status");
                 if (bridgeStatusEl) {
                     bridgeStatusEl.textContent = "Bridge Connected";
@@ -485,7 +669,9 @@
                 clearTimeout(connectTimeout);
                 if (!connected) {
                     self.connectionLock = "IDLE";
+                    self._rejectOpenWaiters(new Error("Bridge WebSocket connection error"));
                     if (self._personaQueryActive) self.markPersonaBridgeOffline();
+                    if (self.isProcessing) self.showFallbackModal();
                 }
             };
             socket.onclose = function () {
@@ -493,6 +679,9 @@
                 self.socket = null;
                 window.activeFeedSocket = null;
                 self.connectionLock = "IDLE";
+                if (!connected) {
+                    self._rejectOpenWaiters(new Error("Bridge WebSocket closed before opening"));
+                }
                 var bridgeStatusEl = document.getElementById("persona-bridge-status");
                 if (bridgeStatusEl) {
                     bridgeStatusEl.textContent = "Bridge Offline";
@@ -505,13 +694,15 @@
             };
         } catch (err) {
             this.connectionLock = "IDLE";
+            this._rejectOpenWaiters(err);
             if (this._personaQueryActive) this.markPersonaBridgeOffline();
+            if (this.isProcessing) this.showFallbackModal();
         }
     };
 
     TauriBridgeClient.prototype.hydrateCachedPersona = function () {
         try {
-            var raw = localStorage.getItem('wun_active_persona');
+            var raw = localStorage.getItem(WUN_ACTIVE_PERSONA_KEY);
             if (!raw) return;
             var cached = JSON.parse(raw);
             if (!cached || !cached.did) return;
@@ -525,7 +716,7 @@
         if (!profile) return;
         if (profile && profile.did) {
             try {
-                localStorage.setItem('wun_active_persona', JSON.stringify({
+                localStorage.setItem(WUN_ACTIVE_PERSONA_KEY, JSON.stringify({
                     name: profile.display_name || profile.profile_name || profile.name || profile.label || '',
                     handle: profile.handle || '',
                     level: profile.level !== undefined ? profile.level : profile.derivation_index,
@@ -567,7 +758,7 @@
         if (levelEl) {
             levelEl.textContent = levelStr;
             levelEl.className = "text-[10px] px-1 py-0.5 rounded font-bold transition-colors duration-150 " +
-                (levelStr === "L1" 
+                (levelStr === "L1"
                     ? "bg-violet-100 dark:bg-violet-950/80 text-violet-700 dark:text-violet-300"
                     : "bg-amber-100 dark:bg-amber-950/80 text-amber-700 dark:text-amber-300");
         }
@@ -641,7 +832,7 @@
                     window.CURRENT_SESSION_DID = did;
                     var activeHandle = data.handle || profile.handle || "";
                     try {
-                        localStorage.setItem('wun_active_persona', JSON.stringify({
+                        localStorage.setItem(WUN_ACTIVE_PERSONA_KEY, JSON.stringify({
                             did: did,
                             name: String(name),
                             handle: String(activeHandle),
@@ -884,6 +1075,9 @@
             }
 
             if (message.type === "profile_sync" && message.profile) {
+                if (message.profile.nostr_pubkey_hex && isHex64(message.profile.nostr_pubkey_hex) && !message.profile.npub) {
+                    message.profile.npub = hexToNpub(message.profile.nostr_pubkey_hex);
+                }
                 // Dispatch custom event for Layer 1 header and persona enclave hydration
                 window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: message.profile }));
             }
@@ -891,7 +1085,11 @@
             if (message.type === "profile_sync" || message.type === "profile_activated" || message.type === "active_profile_changed" || message.type === "SET_ACTIVE_PERSONA_RESPONSE") {
                 var prof = message.profile || message.active_profile || message.persona;
                 if (prof) {
+                    if (prof.nostr_pubkey_hex && isHex64(prof.nostr_pubkey_hex) && !prof.npub) {
+                        prof.npub = hexToNpub(prof.nostr_pubkey_hex);
+                    }
                     var previousPubkey = window.activeProfile ? (window.activeProfile.nostr_pubkey_hex || window.activeProfile.pubkey_hex) : null;
+                    var previousDid = window.activeProfile ? window.activeProfile.did : null;
                     window.activeProfile = prof;
 
                     // Persist the enclave's true Secp256k1 Nostr pubkey so every
@@ -934,20 +1132,36 @@
                     if (window.enclavePersonas && window.enclavePersonas.length > 0) {
                         this.renderPersonaDropdownList(window.enclavePersonas);
                     }
-                    window.dispatchEvent(new CustomEvent('persona:changed', { detail: prof }));
+                    if (!(message.type === "profile_sync" && message.profile)) {
+                        window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: prof }));
+                    }
+                    window.dispatchEvent(new CustomEvent("persona:changed", { detail: prof }));
 
                     var newPubkey = prof.nostr_pubkey_hex || prof.pubkey_hex;
-                    if (previousPubkey && newPubkey && previousPubkey !== newPubkey) {
+                    var identityChanged =
+                        (previousPubkey && newPubkey && previousPubkey !== newPubkey) ||
+                        (previousDid && prof.did && previousDid !== prof.did);
+                    if (identityChanged) {
                         // Identity switch: local trust view is stale, invalidate and re-scan.
                         this.clearAliasCache();
-                        if (window.trustLens && typeof window.trustLens.reset === "function") {
-                            window.trustLens.reset();
-                        }
-                        if (window.trustLens && typeof window.trustLens.scan === "function") {
-                            window.trustLens.scan();
-                        }
+                    }
+                    if (window.trustLens && typeof window.trustLens.reset === "function") {
+                        window.trustLens.reset();
+                    }
+                    if (window.trustLens && typeof window.trustLens.scan === "function") {
+                        window.trustLens.scan();
                     }
                 }
+                return;
+            }
+
+            if (message.type === "enclave_lock_state") {
+                this._onEnclaveLockState(message);
+                return;
+            }
+
+            if (message.type === "signing_pending") {
+                this._onSigningPending(message);
                 return;
             }
 
@@ -956,37 +1170,57 @@
                 return;
             }
 
+            if (message.type === "OMNI_SIGN_RESPONSE") {
+                this._signingPending = null;
+                var env = message.envelope || message;
+                var did = "";
+                if (env && Array.isArray(env.tags)) {
+                    var pTag = env.tags.find(function (t) { return t && t[0] === "p"; });
+                    if (pTag && pTag[1]) did = pTag[1];
+                }
+                var activeDid = (typeof window !== "undefined" && window.activeProfile && window.activeProfile.did) || "";
+                var omniResult = {
+                    type: "OMNI_SIGN_RESPONSE",
+                    protocol: message.protocol || "POLY_V2",
+                    req_id: message.req_id || null,
+                    voter_did: (env && (env.voter_did || env.did)) || did || activeDid,
+                    signature: (env && (env.sig || env.signature || env.voter_ed25519_signature)) || "",
+                    content: (env && env.content) || "",
+                    envelope: env
+                };
+                var omniItem = this._takeResolver(this._omniSignResolvers, message.req_id);
+                if (omniItem) {
+                    if (omniItem.timer) clearTimeout(omniItem.timer);
+                    if (typeof omniItem.resolve === "function") {
+                        omniItem.resolve(omniResult);
+                    }
+                }
+                if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+                    window.dispatchEvent(new CustomEvent("bridge:omni_sign_response", { detail: omniResult }));
+                }
+                return;
+            }
+
+            if (message.type === "POLY_CREDENTIAL_PRESENTATION" || message.type === "POLY_CREDENTIAL_RESPONSE") {
+                var credResult = message.vp || message.presentation || message.credential_proof || message;
+                var credItem = this._takeResolver(this._credResolvers, message.req_id);
+                if (credItem) {
+                    if (credItem.timer) clearTimeout(credItem.timer);
+                    if (typeof credItem.resolve === "function") {
+                        credItem.resolve(credResult);
+                    }
+                }
+                return;
+            }
+
             if (message.type === "signed_event") {
                 this.isProcessing = false;
+                this._signingPending = null;
                 var signedEvent = message.event || message;
                 var reqId = message.req_id || message.request_id || "";
-                var entry = null;
-
-                if (reqId && this._pendingSignRequests && this._pendingSignRequests.has(reqId)) {
-                    entry = this._pendingSignRequests.get(reqId);
-                    this._pendingSignRequests.delete(reqId);
-                    if (this._signResolvers) {
-                        var idx = this._signResolvers.indexOf(entry);
-                        if (idx !== -1) this._signResolvers.splice(idx, 1);
-                    }
-                } else if (this._pendingSignRequests && this._pendingSignRequests.size > 0) {
-                    var firstKey = this._pendingSignRequests.keys().next().value;
-                    entry = this._pendingSignRequests.get(firstKey);
-                    this._pendingSignRequests.delete(firstKey);
-                    if (this._signResolvers) {
-                        var idx2 = this._signResolvers.indexOf(entry);
-                        if (idx2 !== -1) this._signResolvers.splice(idx2, 1);
-                    }
-                } else if (this._signResolvers && this._signResolvers.length) {
-                    entry = this._signResolvers.shift();
-                }
-
-                if (entry && entry.fallbackTimer) {
-                    clearTimeout(entry.fallbackTimer);
-                }
-
-                var targetEvent = (entry && entry.event) ? entry.event : (this.pendingEvent || {});
-                if (signedEvent) {
+                var signEntry = this._takeResolver(this._signResolvers, reqId);
+                var targetEvent = (signEntry && signEntry.event) || this.pendingEvent || signedEvent;
+                if (targetEvent && signedEvent) {
                     if (signedEvent.id) targetEvent.id = signedEvent.id;
                     if (signedEvent.sig) targetEvent.sig = signedEvent.sig;
                     if (signedEvent.pubkey) targetEvent.pubkey = signedEvent.pubkey;
@@ -995,63 +1229,50 @@
                     }
                 }
                 this.pendingEvent = targetEvent;
-
                 if (this._onMessage) {
-                    this._onMessage(targetEvent, signedEvent);
+                    this._onMessage(targetEvent || signedEvent, signedEvent);
                 }
-
-                if (entry && typeof entry.resolve === "function") {
-                    entry.resolve(targetEvent);
-                } else if (typeof entry === "function") {
-                    entry(targetEvent);
-                }
-                return;
-            }
-
-            if (message.type === "OMNI_SIGN_RESPONSE") {
-                var env = message.envelope || message;
-                var did = "";
-                if (env && env.tags && Array.isArray(env.tags)) {
-                    var pTag = env.tags.find(function (t) { return t && t[0] === "p"; });
-                    if (pTag && pTag[1]) did = pTag[1];
-                }
-                var activeDid = (typeof window !== "undefined" && window.activeProfile && window.activeProfile.did) || "";
-                var omniResult = {
-                    voter_did: env.voter_did || env.did || did || activeDid,
-                    signature: env.sig || env.signature || env.voter_ed25519_signature || "",
-                    content: env.content || "",
-                    envelope: env
-                };
-                if (this._omniSignResolvers && this._omniSignResolvers.length) {
-                    var item = this._omniSignResolvers.shift();
-                    if (item.timer) clearTimeout(item.timer);
-                    item.resolve(omniResult);
+                if (signEntry) {
+                    if (signEntry.timer) clearTimeout(signEntry.timer);
+                    if (typeof signEntry.resolve === "function") {
+                        signEntry.resolve(targetEvent || signedEvent);
+                    } else if (typeof signEntry === "function") {
+                        signEntry(targetEvent || signedEvent);
+                    }
                 }
                 return;
             }
 
-            if (message.type === "POLY_CREDENTIAL_PRESENTATION" || message.type === "POLY_CREDENTIAL_RESPONSE") {
-                var credResult = message.vp || message.presentation || message.credential_proof || message;
-                if (this._credResolvers && this._credResolvers.length) {
-                    var item = this._credResolvers.shift();
-                    if (item.timer) clearTimeout(item.timer);
-                    item.resolve(credResult);
+            if (message.type === "error" || message.status === "error" || (message.type && message.type.toLowerCase().indexOf("error") !== -1)) {
+                this.isProcessing = false;
+                this._signingPending = null;
+                var errCode = message.code || message.reason || "BRIDGE_ERROR";
+                var errMsg = message.message || message.reason || message.error || "Bridge signing request failed.";
+                if (errCode === "ERR_ENCLAVE_LOCKED") {
+                    this._onEnclaveLockState({ type: "enclave_lock_state", locked: true, reason: errCode });
+                }
+                var errObj = new Error(errMsg);
+                errObj.code = errCode;
+                var failedOmni = this._takeResolver(this._omniSignResolvers, message.req_id);
+                if (failedOmni) {
+                    if (failedOmni.timer) clearTimeout(failedOmni.timer);
+                    if (typeof failedOmni.reject === "function") failedOmni.reject(errObj);
+                }
+                var failedCred = this._takeResolver(this._credResolvers, message.req_id);
+                if (failedCred) {
+                    if (failedCred.timer) clearTimeout(failedCred.timer);
+                    if (typeof failedCred.reject === "function") failedCred.reject(errObj);
+                }
+                var failedSign = this._takeResolver(this._signResolvers, message.req_id);
+                if (failedSign) {
+                    if (failedSign.timer) clearTimeout(failedSign.timer);
+                    if (typeof failedSign.resolve === "function") {
+                        failedSign.resolve(failedSign.event || this.pendingEvent || null);
+                    } else if (typeof failedSign === "function") {
+                        failedSign(this.pendingEvent || null);
+                    }
                 }
                 return;
-            }
-
-            if (message.status === "error" || (message.type && message.type.toLowerCase().indexOf("error") !== -1)) {
-                var reason = message.reason || message.error || "Bridge request failed";
-                if (this._omniSignResolvers && this._omniSignResolvers.length) {
-                    var item = this._omniSignResolvers.shift();
-                    if (item.timer) clearTimeout(item.timer);
-                    item.reject(new Error(reason));
-                }
-                if (this._credResolvers && this._credResolvers.length) {
-                    var item = this._credResolvers.shift();
-                    if (item.timer) clearTimeout(item.timer);
-                    item.reject(new Error(reason));
-                }
             }
 
         } catch (err) {
@@ -1061,77 +1282,179 @@
         }
     };
 
-    TauriBridgeClient.prototype.signEvent = function (event) {
+    TauriBridgeClient.prototype._takeResolver = function (queue, reqId) {
+        if (!queue || !queue.length) return null;
+        if (reqId) {
+            for (var i = 0; i < queue.length; i++) {
+                if (queue[i] && queue[i].reqId === reqId) {
+                    return queue.splice(i, 1)[0];
+                }
+            }
+        }
+        return queue.shift();
+    };
+
+    TauriBridgeClient.prototype._onEnclaveLockState = function (message) {
+        var isLocked = (typeof message.locked === "boolean")
+            ? message.locked
+            : (typeof message.is_locked === "boolean")
+                ? message.is_locked
+                : (String(message.state || "").toLowerCase() === "locked");
+        this._enclaveLocked = isLocked;
+        this._enclaveLockState = {
+            locked: isLocked,
+            state: isLocked ? "locked" : "unlocked",
+            reason: message.reason || null,
+            grace_remaining_secs: typeof message.grace_remaining_secs === "number" ? message.grace_remaining_secs : null,
+            raw: message
+        };
+        if (typeof window !== "undefined") {
+            window.enclaveLocked = isLocked;
+        }
+        var lockStatusEl = document.getElementById("persona-bridge-status");
+        if (lockStatusEl) {
+            if (isLocked) {
+                lockStatusEl.textContent = "Enclave Locked";
+                lockStatusEl.className = "text-amber-500 font-normal";
+            } else {
+                lockStatusEl.textContent = "Bridge Connected";
+                lockStatusEl.className = "text-emerald-500 font-normal";
+            }
+        }
+        if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+            window.dispatchEvent(new CustomEvent("enclave:lock_state", { detail: this._enclaveLockState }));
+            window.dispatchEvent(new CustomEvent("bridge:enclave_lock_state", { detail: this._enclaveLockState }));
+        }
+    };
+
+    TauriBridgeClient.prototype._extendPendingSignTimeout = function (reqId, timeoutMs) {
+        var targetMs = (typeof timeoutMs === "number" && timeoutMs > 0)
+            ? Math.max(timeoutMs, OMNI_SIGN_TIMEOUT_MS)
+            : OMNI_SIGN_TIMEOUT_MS;
+        var self = this;
+        var extendEntry = function (list, isOmni) {
+            if (!list || !list.length) return;
+            var entry = null;
+            if (reqId) {
+                for (var i = 0; i < list.length; i++) {
+                    if (list[i] && list[i].reqId === reqId) {
+                        entry = list[i];
+                        break;
+                    }
+                }
+            }
+            if (!entry && list.length === 1) {
+                entry = list[0];
+            }
+            if (!entry || typeof entry !== "object") return;
+            if (entry.timer) clearTimeout(entry.timer);
+            entry.timeoutMs = targetMs;
+            entry.timer = setTimeout(function () {
+                var idx = list.indexOf(entry);
+                if (idx !== -1) list.splice(idx, 1);
+                if (isOmni) {
+                    if (typeof entry.reject === "function") {
+                        entry.reject(new Error("Enclave bridge OMNI_SIGN_REQUEST timed out."));
+                    }
+                } else {
+                    if (self.isProcessing) self.showFallbackModal();
+                    if (typeof entry.resolve === "function") {
+                        entry.resolve(entry.event || self.pendingEvent);
+                    }
+                }
+            }, targetMs);
+        };
+        extendEntry(this._signResolvers, false);
+        extendEntry(this._omniSignResolvers, true);
+    };
+
+    TauriBridgeClient.prototype._onSigningPending = function (message) {
+        var pendingDetail = {
+            req_id: message.req_id || message.request_id || null,
+            action: message.action || message.request_type || null,
+            reason: message.reason || message.confirmation_reason || null,
+            message: message.message || "Confirm signing request in iyou_home.",
+            timeout_ms: typeof message.timeout_ms === "number" ? message.timeout_ms : OMNI_SIGN_TIMEOUT_MS,
+            raw: message
+        };
+        this._signingPending = pendingDetail;
+        this._extendPendingSignTimeout(pendingDetail.req_id, pendingDetail.timeout_ms);
+        if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+            window.dispatchEvent(new CustomEvent("enclave:signing_pending", { detail: pendingDetail }));
+            window.dispatchEvent(new CustomEvent("bridge:signing_pending", { detail: pendingDetail }));
+        }
+    };
+
+    TauriBridgeClient.prototype.signEvent = function (event, options) {
         this.isProcessing = true;
         this.pendingEvent = event;
         var self = this;
-        var reqId = "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+        var isGovernanceBallot = !!(
+            event &&
+            (event.kind === 1112 || event.kind === 30023 || event.type === "OMNI_SIGN_REQUEST")
+        );
+        var responseTimeoutMs = (options && typeof options.timeoutMs === "number" && options.timeoutMs > 0)
+            ? options.timeoutMs
+            : (isGovernanceBallot ? OMNI_SIGN_TIMEOUT_MS : SIGN_EVENT_TIMEOUT_MS);
+        var reqId = uuidv4();
+        var request = { type: "sign_event", event: event, req_id: reqId };
 
-        this._pendingSignRequests = this._pendingSignRequests || new Map();
-        this._signResolvers = this._signResolvers || [];
-
-        var checkSocket = null;
-        var fallbackTimer = null;
-        var reqEntry = null;
+        var entry = {
+            resolve: null,
+            timer: null,
+            event: event,
+            reqId: reqId,
+            timeoutMs: responseTimeoutMs
+        };
 
         var promise = new Promise(function (resolve) {
-            fallbackTimer = setTimeout(function () {
-                if (self._pendingSignRequests && self._pendingSignRequests.has(reqId)) {
-                    var pending = self._pendingSignRequests.get(reqId);
-                    self._pendingSignRequests.delete(reqId);
-                    if (checkSocket) clearInterval(checkSocket);
-                    if (self._signResolvers) {
-                        var idx = self._signResolvers.indexOf(reqEntry);
-                        if (idx !== -1) self._signResolvers.splice(idx, 1);
-                    }
-                    if (self.isProcessing) {
-                        self.showFallbackModal();
-                    }
-                    resolve((pending && pending.event) || self.pendingEvent || event);
+            entry.resolve = resolve;
+            self._signResolvers = self._signResolvers || [];
+            self._signResolvers.push(entry);
+            entry.timer = setTimeout(function () {
+                var idx = self._signResolvers.indexOf(entry);
+                if (idx !== -1) {
+                    self._signResolvers.splice(idx, 1);
+                    if (self.isProcessing) self.showFallbackModal();
+                    resolve(self.pendingEvent || event);
                 }
-            }, SIGN_TIMEOUT_MS);
-
-            reqEntry = {
-                reqId: reqId,
-                resolve: resolve,
-                event: event,
-                fallbackTimer: fallbackTimer
-            };
-            self._pendingSignRequests.set(reqId, reqEntry);
-            self._signResolvers.push(reqEntry);
+            }, responseTimeoutMs);
         });
 
-        if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-            this.connect();
-        }
-
-        var request = { type: "sign_event", req_id: reqId, event: event };
-        checkSocket = setInterval(function () {
-            if (self.socket && self.socket.readyState === WebSocket.OPEN) {
-                clearInterval(checkSocket);
+        this._whenSocketOpen(SOCKET_OPEN_TIMEOUT)
+            .then(function (socket) {
                 try {
-                    self.socket.send(JSON.stringify(request));
+                    socket.send(JSON.stringify(request));
                 } catch (err) {
-                    clearInterval(checkSocket);
-                    if (fallbackTimer) clearTimeout(fallbackTimer);
-                    if (self._pendingSignRequests) self._pendingSignRequests.delete(reqId);
-                    if (self._signResolvers) {
-                        var idx = self._signResolvers.indexOf(reqEntry);
-                        if (idx !== -1) self._signResolvers.splice(idx, 1);
+                    var idx = self._signResolvers.indexOf(entry);
+                    if (idx !== -1) {
+                        self._signResolvers.splice(idx, 1);
+                        if (entry.timer) clearTimeout(entry.timer);
+                        if (self.isProcessing) self.showFallbackModal();
+                        entry.resolve(self.pendingEvent || event);
                     }
-                    self.showFallbackModal();
                 }
-            }
-        }, SOCKET_POLL_INTERVAL);
+            })
+            .catch(function () {
+                var idx = self._signResolvers.indexOf(entry);
+                if (idx !== -1) {
+                    self._signResolvers.splice(idx, 1);
+                    if (entry.timer) clearTimeout(entry.timer);
+                    if (self.isProcessing) self.showFallbackModal();
+                    entry.resolve(self.pendingEvent || event);
+                }
+            });
 
         return promise;
     };
 
     /**
-     * Request sovereign Ed25519 signature over canonical Poly ballot (RFC-8785).
-     * Dispatches OMNI_SIGN_REQUEST over Port 9001 bridge.
+     * Request sovereign Ed25519 signature over a canonical governance ballot
+     * (OMNI_SIGN_REQUEST / POLY_V2). Uses a 60s (60000ms) response timeout by
+     * default so users reviewing the interactive ballot prompt in iyou_home do
+     * not time out mid-read.
      */
-    TauriBridgeClient.prototype.omniSignRequest = function (params) {
+    TauriBridgeClient.prototype.omniSignRequest = function (params, options) {
         params = params || {};
         var self = this;
         var protocol = params.protocol || "POLY_V2";
@@ -1139,6 +1462,22 @@
         var optionId = String(params.option_id || params.optionId || "");
         var timestamp = params.timestamp || Math.floor(Date.now() / 1000);
         var profileId = params.profile_id || params.profileId || null;
+        var reqId = params.req_id || params.request_id || uuidv4();
+        var timeoutMs = (options && typeof options.timeoutMs === "number" && options.timeoutMs > 0)
+            ? options.timeoutMs
+            : ((typeof params.timeoutMs === "number" && params.timeoutMs > 0)
+                ? params.timeoutMs
+                : OMNI_SIGN_TIMEOUT_MS);
+
+        var payload = Object.assign(
+            {},
+            (params.payload && typeof params.payload === "object") ? params.payload : {},
+            {
+                poll_id: pollId,
+                option_id: optionId,
+                timestamp: timestamp
+            }
+        );
 
         var requestFrame = {
             type: "OMNI_SIGN_REQUEST",
@@ -1147,112 +1486,106 @@
             option_id: optionId,
             timestamp: timestamp,
             profile_id: profileId,
-            payload: {
-                poll_id: pollId,
-                option_id: optionId,
-                timestamp: timestamp
-            }
+            req_id: reqId,
+            payload: payload
         };
 
         return new Promise(function (resolve, reject) {
             self._omniSignResolvers = self._omniSignResolvers || [];
-
-            var timer = setTimeout(function () {
-                var idx = self._omniSignResolvers.findIndex(function (r) { return r.timer === timer; });
-                if (idx !== -1) {
-                    self._omniSignResolvers.splice(idx, 1);
-                }
-                reject(new Error("Enclave bridge OMNI_SIGN_REQUEST timed out."));
-            }, SIGN_TIMEOUT_MS);
-
-            self._omniSignResolvers.push({
+            var entry = {
                 resolve: resolve,
                 reject: reject,
-                timer: timer
-            });
+                timer: null,
+                reqId: reqId,
+                timeoutMs: timeoutMs
+            };
+            entry.timer = setTimeout(function () {
+                var idx = self._omniSignResolvers.indexOf(entry);
+                if (idx !== -1) {
+                    self._omniSignResolvers.splice(idx, 1);
+                    reject(new Error("Enclave bridge OMNI_SIGN_REQUEST timed out."));
+                }
+            }, timeoutMs);
+            self._omniSignResolvers.push(entry);
 
-            if (!self.socket || self.socket.readyState !== WebSocket.OPEN) {
-                self.connect();
-            }
-
-            var checkSocket = setInterval(function () {
-                if (self.socket && self.socket.readyState === WebSocket.OPEN) {
-                    clearInterval(checkSocket);
+            self._whenSocketOpen(SOCKET_OPEN_TIMEOUT)
+                .then(function (socket) {
                     try {
-                        self.socket.send(JSON.stringify(requestFrame));
+                        socket.send(JSON.stringify(requestFrame));
                     } catch (err) {
-                        clearInterval(checkSocket);
-                        clearTimeout(timer);
-                        var idx = self._omniSignResolvers.findIndex(function (r) { return r.timer === timer; });
+                        var idx = self._omniSignResolvers.indexOf(entry);
                         if (idx !== -1) self._omniSignResolvers.splice(idx, 1);
+                        if (entry.timer) clearTimeout(entry.timer);
                         reject(err);
                     }
-                }
-            }, SOCKET_POLL_INTERVAL);
-
-            setTimeout(function () {
-                clearInterval(checkSocket);
-            }, 6000);
+                })
+                .catch(function (err) {
+                    var idx = self._omniSignResolvers.indexOf(entry);
+                    if (idx !== -1) self._omniSignResolvers.splice(idx, 1);
+                    if (entry.timer) clearTimeout(entry.timer);
+                    reject(err);
+                });
         });
     };
 
     /**
      * Request W3C Verifiable Presentation matching geographic scope and credential type.
-     * Dispatches POLY_CREDENTIAL_REQUEST over Port 9001 bridge.
+     * Dispatches POLY_CREDENTIAL_REQUEST over Port 9001 bridge using `_whenSocketOpen()`.
      */
-    TauriBridgeClient.prototype.polyCredentialRequest = function (params) {
+    TauriBridgeClient.prototype.polyCredentialRequest = function (params, options) {
         params = params || {};
         var self = this;
         var scope = params.scope || (typeof window !== "undefined" ? window.GEOGRAPHIC_SCOPE : "") || "";
         var credType = params.credential_type || params.required_credential_type || "CivicResidency";
         var challenge = params.challenge || ("poly_challenge_" + Date.now());
+        var reqId = params.req_id || params.request_id || uuidv4();
+        var timeoutMs = (options && typeof options.timeoutMs === "number" && options.timeoutMs > 0)
+            ? options.timeoutMs
+            : OMNI_SIGN_TIMEOUT_MS;
 
         var requestFrame = {
             type: "POLY_CREDENTIAL_REQUEST",
             required_credential_type: credType,
             challenge: challenge,
-            scope: scope
+            scope: scope,
+            req_id: reqId
         };
 
         return new Promise(function (resolve, reject) {
             self._credResolvers = self._credResolvers || [];
-
-            var timer = setTimeout(function () {
-                var idx = self._credResolvers.findIndex(function (r) { return r.timer === timer; });
-                if (idx !== -1) {
-                    self._credResolvers.splice(idx, 1);
-                }
-                reject(new Error("Enclave bridge POLY_CREDENTIAL_REQUEST timed out."));
-            }, SIGN_TIMEOUT_MS);
-
-            self._credResolvers.push({
+            var entry = {
                 resolve: resolve,
                 reject: reject,
-                timer: timer
-            });
+                timer: null,
+                reqId: reqId,
+                timeoutMs: timeoutMs
+            };
+            entry.timer = setTimeout(function () {
+                var idx = self._credResolvers.indexOf(entry);
+                if (idx !== -1) {
+                    self._credResolvers.splice(idx, 1);
+                    reject(new Error("Enclave bridge POLY_CREDENTIAL_REQUEST timed out."));
+                }
+            }, timeoutMs);
+            self._credResolvers.push(entry);
 
-            if (!self.socket || self.socket.readyState !== WebSocket.OPEN) {
-                self.connect();
-            }
-
-            var checkSocket = setInterval(function () {
-                if (self.socket && self.socket.readyState === WebSocket.OPEN) {
-                    clearInterval(checkSocket);
+            self._whenSocketOpen(SOCKET_OPEN_TIMEOUT)
+                .then(function (socket) {
                     try {
-                        self.socket.send(JSON.stringify(requestFrame));
+                        socket.send(JSON.stringify(requestFrame));
                     } catch (err) {
-                        clearInterval(checkSocket);
-                        clearTimeout(timer);
-                        var idx = self._credResolvers.findIndex(function (r) { return r.timer === timer; });
+                        var idx = self._credResolvers.indexOf(entry);
                         if (idx !== -1) self._credResolvers.splice(idx, 1);
+                        if (entry.timer) clearTimeout(entry.timer);
                         reject(err);
                     }
-                }
-            }, SOCKET_POLL_INTERVAL);
-
-            setTimeout(function () {
-                clearInterval(checkSocket);
-            }, 6000);
+                })
+                .catch(function (err) {
+                    var idx = self._credResolvers.indexOf(entry);
+                    if (idx !== -1) self._credResolvers.splice(idx, 1);
+                    if (entry.timer) clearTimeout(entry.timer);
+                    reject(err);
+                });
         });
     };
 
@@ -1351,7 +1684,7 @@
             var deadline = setTimeout(function () {
                 cleanup();
                 reject(new Error("NIP-04 bridge request timed out"));
-            }, SOCKET_POLL_TIMEOUT);
+            }, SOCKET_OPEN_TIMEOUT);
             try { self.socket.addEventListener("message", awaitResponse); } catch (err) {
                 cleanup();
                 reject(err);
@@ -1585,12 +1918,7 @@
         this.isProcessing = false;
         this.pendingEvent = null;
         this.pendingSignedPayload = null;
-        if (this._pendingSignRequests) {
-            this._pendingSignRequests.forEach(function (entry) {
-                if (entry && entry.fallbackTimer) clearTimeout(entry.fallbackTimer);
-            });
-            this._pendingSignRequests.clear();
-        }
+        this._clearPendingSignResolvers();
         if (typeof window.setComposerButtonLoading === "function") {
             window.setComposerButtonLoading(false);
         }
@@ -1598,6 +1926,15 @@
             window.cancelSignatureWait();
         }
         this.resetPostState();
+    };
+
+    TauriBridgeClient.prototype._clearPendingSignResolvers = function () {
+        if (this._signResolvers && this._signResolvers.length) {
+            this._signResolvers.forEach(function (entry) {
+                if (entry && entry.timer) clearTimeout(entry.timer);
+            });
+            this._signResolvers = [];
+        }
     };
 
     TauriBridgeClient.prototype.submitSignedEvent = function () {
@@ -1629,13 +1966,7 @@
     TauriBridgeClient.prototype._resetProcessing = function () {
         this.isProcessing = false;
         this.pendingEvent = null;
-        if (this._pendingSignRequests) {
-            this._pendingSignRequests.forEach(function (entry) {
-                if (entry && entry.fallbackTimer) clearTimeout(entry.fallbackTimer);
-            });
-            this._pendingSignRequests.clear();
-        }
-        this._signResolvers = [];
+        this._clearPendingSignResolvers();
         var btnText = document.getElementById("profileBtnText");
         var btnLoading = document.getElementById("profileBtnLoading");
         var saveBtn = document.getElementById("profileSaveBtn");
@@ -1649,13 +1980,7 @@
         this.pendingEvent = null;
         this.pendingVote = null;
         this.pendingPoll = false;
-        if (this._pendingSignRequests) {
-            this._pendingSignRequests.forEach(function (entry) {
-                if (entry && entry.fallbackTimer) clearTimeout(entry.fallbackTimer);
-            });
-            this._pendingSignRequests.clear();
-        }
-        this._signResolvers = [];
+        this._clearPendingSignResolvers();
         if (typeof window.pendingReply !== "undefined") window.pendingReply = null;
 
         var btn = document.getElementById("postButton");
@@ -1695,11 +2020,13 @@
             window.location.hash = "#" + tabName;
         }
         try {
-            localStorage.setItem("wun_dashboard_active_tab", tabName);
+            localStorage.setItem(WUN_DASHBOARD_TAB_KEY, tabName);
         } catch (e) { /* ignore */ }
     }
 
     // ---------- Persona Switcher API ----------
+    // Note: _persona_enclave.html is the sole owner of window.togglePersonaDropdown
+    // and document click-outside dismissal (RFC-007 §6).
 
     window.switchPersona = function (profileId) {
         if (window.bridgeClient) {
@@ -1721,40 +2048,11 @@
         if (btn) btn.setAttribute('aria-expanded', 'false');
     };
 
-    function togglePersonaDropdown() {
-        var dropdown = document.getElementById('persona-switcher-dropdown');
-        var btn = document.getElementById('persona-switcher-btn');
-        if (!dropdown) return;
-        var isHidden = dropdown.classList.contains('hidden');
-        if (isHidden) {
-            dropdown.classList.remove('hidden');
-            if (btn) btn.setAttribute('aria-expanded', 'true');
-            var client = window.bridgeClient;
-            if (window.enclavePersonas && window.enclavePersonas.length > 0 && client && typeof client.renderPersonaDropdownList === "function") {
-                client.renderPersonaDropdownList(window.enclavePersonas);
-            }
-            if (client && typeof client.queryVaultPersonas === "function") {
-                client.queryVaultPersonas();
-            }
-        } else {
-            dropdown.classList.add('hidden');
-            if (btn) btn.setAttribute('aria-expanded', 'false');
-        }
-    }
-    window.togglePersonaDropdown = togglePersonaDropdown;
-
-    document.addEventListener('click', function (e) {
-        var container = document.getElementById('persona-switcher-container');
-        var dropdown = document.getElementById('persona-switcher-dropdown');
-        var btn = document.getElementById('persona-switcher-btn');
-        if (dropdown && container && !container.contains(e.target)) {
-            dropdown.classList.add('hidden');
-            if (btn) btn.setAttribute('aria-expanded', 'false');
-        }
-    });
+    TauriBridgeClient.prototype.hexToNpub = hexToNpub;
 
     // ---------- Public API ----------
 
+    window.omniHexToNpub = hexToNpub;
     window.bridgeClient = new TauriBridgeClient();
     window.tauriBridge = window.bridgeClient;
     window.bridgeClient.hydrateCachedPersona();

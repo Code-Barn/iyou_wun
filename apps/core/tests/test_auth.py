@@ -442,4 +442,267 @@ class DidKeySovereignFloorContextProcessorTest(TestCase):
         self.assertEqual(request.session.get("account_tier"), "sovereign")
 
 
+class SEC004OfflineEnclaveFallbackTest(TestCase):
+    """SEC-004: /oidc/offline-verify/ and OfflineSessionExpiryMiddleware."""
+
+    _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+    @classmethod
+    def _encode_base58btc(cls, data: bytes) -> str:
+        num = int.from_bytes(data, "big")
+        chars = []
+        while num > 0:
+            num, rem = divmod(num, 58)
+            chars.append(cls._B58_ALPHABET[rem])
+        leading_zeros = len(data) - len(data.lstrip(b"\x00"))
+        return "1" * leading_zeros + "".join(reversed(chars))
+
+    @classmethod
+    def _generate_ed25519_did(cls):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+        priv = Ed25519PrivateKey.generate()
+        raw_pub = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        multicodec = b"\xed\x01" + raw_pub
+        did = f"did:key:z{cls._encode_base58btc(multicodec)}"
+        return priv, did
+
+    def _build_signed_vp(
+        self,
+        priv,
+        holder: str,
+        *,
+        challenge: str = "sec004-challenge-001",
+        audience: str | None = None,
+        issued_at: int | None = None,
+        expires_at: int | None = None,
+        extra: dict | None = None,
+    ) -> dict:
+        import json
+        import time
+
+        now = int(time.time())
+        iat = now if issued_at is None else issued_at
+        exp = (iat + 180) if expires_at is None else expires_at
+        vp = {
+            "@context": ["https://www.w3.org/2018/credentials/v1"],
+            "type": ["VerifiablePresentation"],
+            "holder": holder,
+            "challenge": challenge,
+            "audience": settings.OIDC_RP_CLIENT_ID if audience is None else audience,
+            "issued_at": iat,
+            "expires_at": exp,
+            "verifiableCredential": [],
+            "issuer": holder,
+        }
+        if extra:
+            vp.update(extra)
+        canonical = json.dumps(vp, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        sig = priv.sign(canonical).hex()
+        vp["proof"] = {
+            "type": "Ed25519Signature2020",
+            "verificationMethod": f"{holder}#{holder.split(':')[-1]}",
+            "proofValue": sig,
+        }
+        return vp
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.url = reverse("oidc_offline_verify")
+
+    def tearDown(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_settings_and_url_wiring(self):
+        self.assertEqual(self.url, "/oidc/offline-verify/")
+        self.assertIn(
+            "apps.core.auth_pkce.OfflineSessionExpiryMiddleware",
+            settings.MIDDLEWARE,
+        )
+        self.assertTrue(getattr(settings, "OFFLINE_AUTH_FALLBACK_ENABLED", False))
+
+    @override_settings(IYOU_LINK_BY_DID_ENABLED=False, OFFLINE_AUTH_FALLBACK_ENABLED=True)
+    def test_valid_ed25519_vp_authenticates_and_persists_session(self):
+        import json
+
+        priv, holder = self._generate_ed25519_did()
+        challenge = "sec004-valid-001"
+        vp = self._build_signed_vp(priv, holder, challenge=challenge)
+
+        resp = self.client.post(
+            self.url,
+            data=json.dumps({"vp": vp, "challenge": challenge}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "ok")
+        self.assertTrue(body["authenticated"])
+        self.assertEqual(body["user"], holder)
+        self.assertEqual(body["auth_method"], "did:offline_enclave")
+        self.assertEqual(body["account_tier"], "sovereign")
+
+        user = User.objects.get(username=holder)
+        self.assertFalse(user.has_usable_password())
+
+        session = self.client.session
+        self.assertEqual(session["auth_method"], "did:offline_enclave")
+        self.assertEqual(session["account_tier"], "sovereign")
+        self.assertEqual(session["user_did"], holder)
+        self.assertEqual(session["offline_session_expires_at"], vp["expires_at"])
+
+        # Replay of the same challenge nonce must fail closed.
+        replay = self.client.post(
+            self.url,
+            data=json.dumps({"vp": vp, "challenge": challenge}),
+            content_type="application/json",
+        )
+        self.assertEqual(replay.status_code, 400)
+        self.assertEqual(replay.json()["error"], "invalid_grant")
+
+    @override_settings(OFFLINE_AUTH_FALLBACK_ENABLED=False)
+    def test_disabled_setting_rejects_with_403(self):
+        import json
+
+        priv, holder = self._generate_ed25519_did()
+        vp = self._build_signed_vp(priv, holder, challenge="sec004-disabled")
+        resp = self.client.post(
+            self.url,
+            data=json.dumps({"vp": vp, "challenge": "sec004-disabled"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["error"], "offline_fallback_disabled")
+
+    @override_settings(IYOU_LINK_BY_DID_ENABLED=False, OFFLINE_AUTH_FALLBACK_ENABLED=True)
+    def test_rejects_dependent_claims_did_web_bad_audience_ttl_and_tampered_sig(self):
+        import json
+        import time
+
+        priv, holder = self._generate_ed25519_did()
+
+        # Dependent claims fail closed with 403.
+        dep_vp = self._build_signed_vp(
+            priv, holder, challenge="sec004-dep", extra={"dep.bracket": "U14"}
+        )
+        resp = self.client.post(
+            self.url,
+            data=json.dumps({"verifiablePresentation": dep_vp, "challenge": "sec004-dep"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["error"], "dependent_claims_offline_prohibited")
+
+        # did:web rejected.
+        web_vp = self._build_signed_vp(priv, "did:web:iyou.me:user:alice", challenge="sec004-web")
+        resp = self.client.post(
+            self.url,
+            data=json.dumps({"vp": web_vp, "challenge": "sec004-web"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+        # Audience mismatch rejected.
+        aud_vp = self._build_signed_vp(
+            priv, holder, challenge="sec004-aud", audience="wrong-client-id"
+        )
+        resp = self.client.post(
+            self.url,
+            data=json.dumps({"vp": aud_vp, "challenge": "sec004-aud"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+        # TTL > 300s rejected.
+        now = int(time.time())
+        ttl_vp = self._build_signed_vp(
+            priv, holder, challenge="sec004-ttl", issued_at=now, expires_at=now + 600
+        )
+        resp = self.client.post(
+            self.url,
+            data=json.dumps({"vp": ttl_vp, "challenge": "sec004-ttl"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+        # Tampered payload after signing rejected.
+        tampered_vp = self._build_signed_vp(priv, holder, challenge="sec004-tamper")
+        tampered_vp["issuer"] = "did:key:z6Mktampered"
+        resp = self.client.post(
+            self.url,
+            data=json.dumps({"vp": tampered_vp, "challenge": "sec004-tamper"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_offline_session_expiry_middleware_strips_dep_and_logs_out_expired(self):
+        import time
+
+        from django.contrib.sessions.backends.db import SessionStore
+
+        from apps.core.auth_pkce import OfflineSessionExpiryMiddleware
+
+        middleware = OfflineSessionExpiryMiddleware(lambda req: HttpResponse("ok"))
+        user = User.objects.create_user(username="did:key:z6Mkofflineexpirytest")
+
+        # Active session strips dep.* / dependent_context keys without logging out.
+        req_active = RequestFactory().get("/")
+        req_active.user = user
+        req_active.session = SessionStore()
+        req_active.session["_auth_user_id"] = str(user.pk)
+        req_active.session["auth_method"] = "did:offline_enclave"
+        req_active.session["offline_session_expires_at"] = int(time.time()) + 120
+        req_active.session["dep.bracket"] = "U14"
+        req_active.session["dependent_context"] = {"is_dependent": True}
+        req_active.session.save()
+
+        middleware(req_active)
+        self.assertIn("_auth_user_id", req_active.session)
+        self.assertNotIn("dep.bracket", req_active.session)
+        self.assertNotIn("dependent_context", req_active.session)
+
+        # Expired session logs out the user.
+        req_expired = RequestFactory().get("/")
+        req_expired.user = user
+        req_expired.session = SessionStore()
+        req_expired.session["_auth_user_id"] = str(user.pk)
+        req_expired.session["auth_method"] = "did:offline_enclave"
+        req_expired.session["offline_session_expires_at"] = int(time.time()) - 5
+        req_expired.session.save()
+
+        middleware(req_expired)
+        self.assertNotIn("_auth_user_id", req_expired.session)
+
+
+class CanonicalBridgeClientContractTest(TestCase):
+    """Verify b4748b3 event-driven bridge_client.js invariants in static/js/bridge_client.js."""
+
+    def test_event_driven_socket_queue_ballot_timeout_and_push_handlers(self):
+        src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
+        self.assertIn("TauriBridgeClient.prototype._whenSocketOpen", src)
+        self.assertIn("this._openWaiters = []", src)
+        self.assertIn("_resolveOpenWaiters", src)
+        self.assertIn("_rejectOpenWaiters", src)
+        self.assertNotIn("SOCKET_POLL_INTERVAL", src)
+        self.assertNotIn("setInterval(", src)
+        self.assertIn("OMNI_SIGN_TIMEOUT_MS = 60000", src)
+        self.assertIn("TauriBridgeClient.prototype.signEvent = function (event, options)", src)
+        self.assertIn('message.type === "enclave_lock_state"', src)
+        self.assertIn('message.type === "signing_pending"', src)
+        self.assertIn("_onEnclaveLockState", src)
+        self.assertIn("_onSigningPending", src)
+        self.assertIn("_extendPendingSignTimeout", src)
+        self.assertIn("enclave:lock_state", src)
+        self.assertIn("bridge:enclave_lock_state", src)
+        self.assertIn("enclave:signing_pending", src)
+        self.assertIn("bridge:signing_pending", src)
+        self.assertIn("window.omniHexToNpub = hexToNpub", src)
+
+
+
 

@@ -156,6 +156,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "apps.core.middleware.OnboardingReturnMiddleware",
     "apps.core.auth_pkce.SilentSSOMiddleware",
+    "apps.core.auth_pkce.OfflineSessionExpiryMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -286,6 +287,7 @@ IDP_BASE_PUBLIC_URL = env.str("IDP_BASE_PUBLIC_URL", default="https://iyou.me")
 # get one loop-safe prompt=none silent re-auth attempt.
 IDP_LOGOUT_RETURN_URL = env.str("IDP_LOGOUT_RETURN_URL", default="/")
 SSO_SILENT_ENABLED = env.bool("SSO_SILENT_ENABLED", default=True)
+OFFLINE_AUTH_FALLBACK_ENABLED = env.bool("OFFLINE_AUTH_FALLBACK_ENABLED", default=True)
 
 # OIDC Relying Party — defaults match ecosystem PKCE public client standard
 OIDC_RP_CLIENT_ID = env.str("OIDC_RP_CLIENT_ID", default="iyou-wun-satellite-client")
