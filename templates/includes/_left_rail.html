@@ -165,7 +165,7 @@
 
     function srcOf(name) {
       return name === "notification"
-        ? document.getElementById("notification-unread-dot")
+        ? (document.getElementById("notification-bell-badge") || document.getElementById("notification-unread-dot"))
         : name === "chat"
           ? document.getElementById("floating-chat-unread-badge")
           : null;

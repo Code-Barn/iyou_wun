@@ -378,10 +378,22 @@ def api_sync_keys(request):
     _reset_find_user_by_pubkey_cache()
 
     request.session["nostr_pubkey_hex"] = raw_pubkey
-    if request.session.get("active_persona_level") is None:
+    if (
+        request.session.get("active_persona_level") is None
+        and request.session.get("derivation_level") != 0
+    ):
         request.session["active_persona_name"] = str(payload.get("persona_name") or deck.handle or "")[:80]
         request.session["active_persona_level"] = 1
     request.session.modified = True
+
+    from .noti_client import sync_user_noti_identity
+
+    sync_user_noti_identity(
+        did=request.user.username,
+        nostr_pubkey_hex=raw_pubkey,
+        request=request,
+        async_send=True,
+    )
 
     return JsonResponse({
         "success": True,
@@ -2303,6 +2315,16 @@ def api_save_profile(request):
     invalidate_author_identity(nostr_pubkey)
     invalidate_ecosystem_cache()
 
+    if deck and deck.nostr_pubkey:
+        from .noti_client import sync_user_noti_identity
+
+        sync_user_noti_identity(
+            did=request.user.username,
+            nostr_pubkey_hex=deck.nostr_pubkey,
+            request=request,
+            async_send=True,
+        )
+
     profile_data = {
         "name": deck.display_name or deck.handle or name,
         "display_name": deck.display_name or name,
@@ -2366,6 +2388,9 @@ def api_sync_profile_from_link(request):
             status=404,
         )
 
+    raw_link_pubkey = str(link_data.get("nostr_pubkey_hex") or "").strip().lower()
+    valid_link_pubkey = raw_link_pubkey if re.fullmatch(r"[0-9a-f]{64}", raw_link_pubkey) else ""
+
     deck = UserLinkDeck.objects.filter(user=request.user).first()
     if deck is None:
         raw_handle = (link_data.get("handle") or "").strip().lower()
@@ -2382,7 +2407,7 @@ def api_sync_profile_from_link(request):
             user=request.user,
             handle=raw_handle[:32],
             discriminator=discriminator,
-            nostr_pubkey=link_data.get("nostr_pubkey_hex") or "",
+            nostr_pubkey=valid_link_pubkey,
         )
 
     synced = {}
@@ -2415,8 +2440,8 @@ def api_sync_profile_from_link(request):
         if deck.nip05 != new_nip05:
             deck.nip05 = new_nip05
             update_fields.append("nip05")
-    if link_data.get("nostr_pubkey_hex") and not re.fullmatch(r"[0-9a-fA-F]{64}", (deck.nostr_pubkey or "").strip()):
-        deck.nostr_pubkey = link_data["nostr_pubkey_hex"]
+    if valid_link_pubkey and not re.fullmatch(r"[0-9a-fA-F]{64}", (deck.nostr_pubkey or "").strip()):
+        deck.nostr_pubkey = valid_link_pubkey
         update_fields.append("nostr_pubkey")
 
     if update_fields:
@@ -2445,6 +2470,16 @@ def api_sync_profile_from_link(request):
         request.session["identity_hydrated_at"] = int(time.time())
         if hasattr(request.session, "modified"):
             request.session.modified = True
+
+    if deck and deck.nostr_pubkey:
+        from .noti_client import sync_user_noti_identity
+
+        sync_user_noti_identity(
+            did=request.user.username,
+            nostr_pubkey_hex=deck.nostr_pubkey,
+            request=request,
+            async_send=True,
+        )
 
     return JsonResponse({"ok": True, "synced": synced})
 

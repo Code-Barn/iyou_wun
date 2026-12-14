@@ -191,11 +191,12 @@
           }
         }
       }
-      var notifSrc = document.getElementById("notification-unread-dot");
+      var notifSrc = document.getElementById("notification-bell-badge") || document.getElementById("notification-unread-dot");
       if (notifSrc) {
         var dot = document.getElementById("mobile-notif-unread-dot");
         if (dot) {
-          var dotHidden = notifSrc.classList.contains("hidden");
+          var dotHidden = notifSrc.classList.contains("hidden") ||
+            (notifSrc.textContent && parseInt(notifSrc.textContent, 10) === 0);
           if (dot.classList.contains("hidden") !== dotHidden) {
             dot.classList.toggle("hidden", dotHidden);
           }

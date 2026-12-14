@@ -444,28 +444,37 @@
     };
 
     NotificationManager.prototype.openDrawer = function () {
+        if (window.IyouNotificationBell && typeof window.IyouNotificationBell.open === 'function') {
+            window.IyouNotificationBell.open();
+            return;
+        }
         var drawer = document.getElementById(DRAWER_ID);
-        if (!drawer) return;
+        var backdrop = document.getElementById(BACKDROP_ID);
+        if (!drawer || !backdrop) return;
         if (window.IyouChatDock && typeof window.IyouChatDock.close === 'function') {
             window.IyouChatDock.close();
         }
-        var backdrop = document.getElementById(BACKDROP_ID);
         drawer.classList.remove("translate-x-full");
         drawer.setAttribute("aria-hidden", "false");
-        if (backdrop) backdrop.classList.remove("hidden");
+        backdrop.classList.remove("hidden");
         this.drawerOpen = true;
         this._updateUnreadDot();
         this.renderDrawer();
     };
 
     NotificationManager.prototype.closeDrawer = function () {
+        if (window.IyouNotificationBell && typeof window.IyouNotificationBell.close === 'function') {
+            window.IyouNotificationBell.close();
+            this.drawerOpen = false;
+            return;
+        }
         var drawer = document.getElementById(DRAWER_ID);
         var backdrop = document.getElementById(BACKDROP_ID);
-        if (drawer) {
+        if (drawer && backdrop) {
             drawer.classList.add("translate-x-full");
             drawer.setAttribute("aria-hidden", "true");
+            backdrop.classList.add("hidden");
         }
-        if (backdrop) backdrop.classList.add("hidden");
         this.drawerOpen = false;
     };
 
@@ -540,8 +549,12 @@
 
     global.NotificationManager = NotificationManager;
     global.wunNotifications = app;
-    global.toggleNotificationDrawer = function () { app.toggleDrawer(); };
-    global.closeNotificationDrawer = function () { app.closeDrawer(); };
+    if (typeof global.toggleNotificationDrawer !== "function") {
+        global.toggleNotificationDrawer = function () { app.toggleDrawer(); };
+    }
+    if (typeof global.closeNotificationDrawer !== "function") {
+        global.closeNotificationDrawer = function () { app.closeDrawer(); };
+    }
     global.markAllNotificationsRead = function () { app.markAllRead(); };
     global.setNotificationFilter = function (filter, btn) { app.setFilter(filter || "all", btn); };
 

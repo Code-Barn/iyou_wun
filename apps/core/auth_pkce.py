@@ -523,10 +523,43 @@ class PKCEOIDCAuthenticationCallbackView(OIDCAuthenticationCallbackView):
                 if hasattr(self.request.session, "modified"):
                     self.request.session.modified = True
 
+            if isinstance(claims, dict):
+                raw_level = claims.get("derivation_level")
+                if raw_level is not None and not isinstance(raw_level, bool):
+                    try:
+                        parsed_level = int(raw_level)
+                        self.request.session["derivation_level"] = parsed_level
+                        if parsed_level == 0 or not self.request.session.get("active_persona_level"):
+                            self.request.session["active_persona_level"] = parsed_level
+                        if hasattr(self.request.session, "modified"):
+                            self.request.session.modified = True
+                    except (TypeError, ValueError):
+                        pass
+                if "is_root_anchor" in claims:
+                    self.request.session["is_root_anchor"] = bool(claims.get("is_root_anchor"))
+                    if hasattr(self.request.session, "modified"):
+                        self.request.session.modified = True
+
         response = super().login_success()
 
         request = getattr(self, "request", None)
         session = getattr(request, "session", None)
+        user = getattr(self, "user", None) or getattr(request, "user", None)
+        if user is not None and not getattr(user, "is_anonymous", False):
+            try:
+                from apps.core.models import UserLinkDeck
+                from apps.core.noti_client import sync_user_noti_identity
+
+                deck = UserLinkDeck.objects.filter(user=user).first()
+                if deck and deck.nostr_pubkey:
+                    sync_user_noti_identity(
+                        did=user.username,
+                        nostr_pubkey_hex=deck.nostr_pubkey,
+                        request=request,
+                        async_send=True,
+                    )
+            except Exception as exc:
+                logger.debug("iyou_noti identity sync skipped in login_success: %s", exc)
         is_fresh_user = bool(session.pop("_wun_fresh_user_created", False)) if session is not None else False
         if (
             is_fresh_user

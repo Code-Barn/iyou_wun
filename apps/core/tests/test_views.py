@@ -3639,9 +3639,11 @@ class NotificationViewTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'id="notification-bell-btn"')
-        self.assertContains(response, 'id="notification-unread-dot"')
-        self.assertContains(response, "toggleNotificationDrawer()")
-        self.assertContains(response, "Activity Notifications")
+        self.assertContains(response, 'id="notification-bell-badge"')
+        self.assertContains(response, 'id="notification-drawer"')
+        self.assertContains(response, 'data-noti-base-url=')
+        self.assertContains(response, 'notification_bell.js')
+        self.assertNotContains(response, 'onclick="typeof toggleNotificationDrawer')
 
     def test_standard_header_omits_notification_bell_when_anonymous(self):
         with patch("apps.core.views.relay_req", return_value={}):

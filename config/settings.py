@@ -178,6 +178,7 @@ TEMPLATES = [
                 "apps.core.context_processors.user_identity",
                 "apps.core.context_processors.bookmark_ids",
                 "apps.core.context_processors.geographic_context",
+                "apps.core.context_processors.noti_header_context",
             ],
         },
 
@@ -360,6 +361,13 @@ XMPP_PASSWORD = env.str("XMPP_PASSWORD", default="")
 
 # Sovereign Messenger Satellite Origin (iyou_chat Phase 3B)
 IYOU_CHAT_ORIGIN = env("IYOU_CHAT_ORIGIN", default="http://127.0.0.1:8017" if DEBUG else "https://chat.iyou.me")
+
+# Cross-Ecosystem Notification Orchestrator (iyou_noti) — Layer 1 Bell & Path A sync
+NOTI_BASE_URL = env.str("NOTI_BASE_URL", default="https://noti.iyou.me")
+NOTI_PUBLIC_URL = env.str("NOTI_PUBLIC_URL", default=NOTI_BASE_URL)
+NOTI_INTERNAL_URL = env.str("NOTI_INTERNAL_URL", default=NOTI_BASE_URL)
+NOTI_SERVICE_TOKEN = env.str("NOTI_SERVICE_TOKEN", default="")
+NOTI_BELL_TOKEN_SECRET = env.str("NOTI_BELL_TOKEN_SECRET", default=NOTI_SERVICE_TOKEN)
 
 # RFC-007: Fail-open iyou_link directory hydration (GET /api/deck/by-did/<did>/)
 IYOU_LINK_BASE_URL = env.str("IYOU_LINK_BASE_URL", default="https://link.iyou.me")

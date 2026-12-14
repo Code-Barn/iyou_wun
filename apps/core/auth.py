@@ -128,15 +128,17 @@ class MyOIDCAuthenticationBackend(OIDCAuthenticationBackend):
         if raw_deriv is not None and not isinstance(raw_deriv, bool):
             try:
                 parsed = int(raw_deriv)
-                if parsed >= 1:
+                if parsed >= 0:
                     deriv_level = parsed
             except (TypeError, ValueError):
                 deriv_level = None
         if deriv_level is None and is_key:
             deriv_level = 1
         session["derivation_level"] = deriv_level
-        if deriv_level is not None and not session.get("active_persona_level"):
+        if deriv_level is not None and (deriv_level == 0 or not session.get("active_persona_level")):
             session["active_persona_level"] = deriv_level
+        if "is_root_anchor" in claims:
+            session["is_root_anchor"] = bool(claims.get("is_root_anchor"))
 
         claim_nostr_pk = str(
             claims.get("nostr_pubkey_hex") or claims.get("nostr_pubkey") or ""
@@ -147,13 +149,30 @@ class MyOIDCAuthenticationBackend(OIDCAuthenticationBackend):
         if hasattr(session, "modified"):
             session.modified = True
 
+        custodial_pubkey = ""
         if is_web or str(tier).lower() in {"managed_free", "managed_premium", "l1", "custodial", "tier1"}:
             try:
                 from .custodial_keys import get_or_create_custodial_keypair
 
-                get_or_create_custodial_keypair(user)
+                _secret, custodial_pubkey, _created = get_or_create_custodial_keypair(user)
             except Exception as e:
                 logger.debug(f"Managed Nostr key provisioning failed: {e}")
+
+        sync_pk = claim_nostr_pk if re.fullmatch(r"[0-9a-f]{64}", claim_nostr_pk) else custodial_pubkey
+        if sync_pk:
+            try:
+                from .noti_client import sync_user_noti_identity
+
+                sync_user_noti_identity(
+                    did=subject or getattr(user, "username", ""),
+                    nostr_pubkey_hex=sync_pk,
+                    request=getattr(self, "request", None),
+                    derivation_level=deriv_level,
+                    is_root_anchor=bool(claims.get("is_root_anchor", False)) if "is_root_anchor" in claims else None,
+                    async_send=True,
+                )
+            except Exception as exc:
+                logger.debug("iyou_noti identity sync skipped in _sync_account_tier: %s", exc)
 
     def create_user(self, claims):
         sub = claims.get("sub")
@@ -375,6 +394,27 @@ class MyOIDCAuthenticationBackend(OIDCAuthenticationBackend):
                 update_fields.append("updated_at")
                 deck.save(update_fields=update_fields)
 
+        claim_level = None
+        claim_root_anchor = None
+        if claims and isinstance(claims, dict):
+            raw_claim_level = claims.get("derivation_level")
+            if raw_claim_level is not None and not isinstance(raw_claim_level, bool):
+                try:
+                    claim_level = int(raw_claim_level)
+                except (TypeError, ValueError):
+                    claim_level = None
+            if "is_root_anchor" in claims:
+                claim_root_anchor = bool(claims.get("is_root_anchor"))
+            req = getattr(self, "request", None)
+            req_session = getattr(req, "session", None)
+            if req_session is not None:
+                if claim_level is not None:
+                    req_session["derivation_level"] = claim_level
+                    if claim_level == 0 or not req_session.get("active_persona_level"):
+                        req_session["active_persona_level"] = claim_level
+                if claim_root_anchor is not None:
+                    req_session["is_root_anchor"] = claim_root_anchor
+
         # RFC-007 §4.1: Fail-open iyou_link directory hydration on login.
         try:
             from .identity import hydrate_deck_from_link
@@ -391,6 +431,23 @@ class MyOIDCAuthenticationBackend(OIDCAuthenticationBackend):
                 )
         except Exception as exc:
             logger.debug("iyou_link login hydration skipped: %s", exc)
+
+        # Phase 4B-2: Bootstrap Path A Nostr pubkey indexing in iyou_noti
+        # strictly for explicit 64-hex Secp256k1 keys on L1+ personas.
+        if deck and deck.nostr_pubkey:
+            try:
+                from .noti_client import sync_user_noti_identity
+
+                sync_user_noti_identity(
+                    did=str(getattr(user, "username", "") or "").strip(),
+                    nostr_pubkey_hex=deck.nostr_pubkey,
+                    request=getattr(self, "request", None),
+                    derivation_level=claim_level,
+                    is_root_anchor=claim_root_anchor,
+                    async_send=True,
+                )
+            except Exception as exc:
+                logger.debug("iyou_noti identity sync skipped in _sync_user_deck: %s", exc)
 
     def get_username(self, claims):
         return claims.get("sub")

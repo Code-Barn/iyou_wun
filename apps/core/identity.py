@@ -321,6 +321,17 @@ def apply_link_profile_to_user(
                 if deck.nostr_pubkey:
                     invalidate_ecosystem_cache()
                     invalidate_author_identity(deck.nostr_pubkey)
+                    try:
+                        from .noti_client import sync_user_noti_identity
+
+                        sync_user_noti_identity(
+                            did=getattr(user, "username", ""),
+                            nostr_pubkey_hex=deck.nostr_pubkey,
+                            request=request,
+                            async_send=True,
+                        )
+                    except Exception:
+                        pass
             except Exception as exc:
                 logger.debug("apply_link_profile_to_user create skipped: %s", exc)
                 deck = None
@@ -365,6 +376,17 @@ def apply_link_profile_to_user(
                             from .views import _reset_find_user_by_pubkey_cache
 
                             _reset_find_user_by_pubkey_cache()
+                        except Exception:
+                            pass
+                        try:
+                            from .noti_client import sync_user_noti_identity
+
+                            sync_user_noti_identity(
+                                did=getattr(user, "username", ""),
+                                nostr_pubkey_hex=deck.nostr_pubkey,
+                                request=request,
+                                async_send=True,
+                            )
                         except Exception:
                             pass
                 except Exception as exc:
@@ -457,6 +479,17 @@ def hydrate_deck_from_link(
                         from .views import _reset_find_user_by_pubkey_cache
 
                         _reset_find_user_by_pubkey_cache()
+                    except Exception:
+                        pass
+                    try:
+                        from .noti_client import sync_user_noti_identity
+
+                        sync_user_noti_identity(
+                            did=did,
+                            nostr_pubkey_hex=deck.nostr_pubkey,
+                            request=request,
+                            async_send=True,
+                        )
                     except Exception:
                         pass
             except Exception as exc:

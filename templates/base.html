@@ -165,7 +165,7 @@
         parent_did: "{{ parent_did|default:''|escapejs }}"
       };
     </script>
-    <script src="{% static 'js/notification_manager.js' %}" defer></script>
+    <script src="{% static 'js/notification_bell.js' %}" defer></script>
     <script src="{% static 'js/circle_feed_filter.js' %}" defer></script>
     <!-- Fullscreen Media Lightbox Modal -->
     <div id="image-lightbox-modal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4" onclick="closeImageModal()">
@@ -198,9 +198,6 @@
       });
     </script>
     {% include "includes/_toast_container.html" %}
-    {% if user.is_authenticated %}
-      {% include "includes/_notification_drawer.html" %}
-    {% endif %}
     <!-- Persistent Floating Live-Audio Tray (NIP-53 Kind 30311) -->
     {% include "includes/_live_audio_tray.html" %}
     <script src="{% static 'js/live_audio_player.js' %}"></script>
@@ -242,18 +239,20 @@
         function handleChatState(open) {
           var isOpen = Boolean(open);
           if (isOpen) {
-            if (typeof window.closeNotificationDrawer === 'function') {
+            if (window.IyouNotificationBell && typeof window.IyouNotificationBell.close === 'function') {
+              window.IyouNotificationBell.close();
+            } else if (typeof window.closeNotificationDrawer === 'function') {
               window.closeNotificationDrawer();
             } else if (window.wunNotifications && typeof window.wunNotifications.closeDrawer === 'function') {
               window.wunNotifications.closeDrawer();
             }
-            var notifDrawer = document.getElementById('notification-drawer');
             var notifBackdrop = document.getElementById('notification-drawer-backdrop');
-            if (notifDrawer) {
-              notifDrawer.classList.add('translate-x-full');
-              notifDrawer.setAttribute('aria-hidden', 'true');
-            }
             if (notifBackdrop) {
+              var notifDrawer = document.getElementById('notification-drawer');
+              if (notifDrawer) {
+                notifDrawer.classList.add('translate-x-full');
+                notifDrawer.setAttribute('aria-hidden', 'true');
+              }
               notifBackdrop.classList.add('hidden');
             }
             if (window.wunNotifications) {
