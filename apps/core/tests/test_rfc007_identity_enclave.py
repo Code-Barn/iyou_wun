@@ -127,23 +127,20 @@ class ZeroEd25519FallbackTests(TestCase):
 
     def test_link_deck_view_never_falls_back_to_ed25519_pubkey(self):
         with patch("apps.core.views.relay_req", return_value={}):
-            redirect_resp = self.client.get("/@sovereign_rfc7")
-            self.assertEqual(redirect_resp.status_code, 302)
-            self.assertEqual(redirect_resp["Location"], "/profile/sovereign_rfc7/")
+            resp = self.client.get("/@sovereign_rfc7")
+            self.assertEqual(resp.status_code, 200)
+            self.assertTemplateUsed(resp, "profile.html")
+            self.assertEqual(resp.context["hex_pubkey"], "")
+            self.assertNotContains(resp, ED25519_FAKE_NPUB)
 
             json_resp = self.client.get("/@sovereign_rfc7?format=json")
             self.assertEqual(json_resp.status_code, 200)
             payload = json_resp.json()
             self.assertEqual(payload["handle"], "sovereign_rfc7")
-            self.assertEqual(payload["profile_url"], "/profile/sovereign_rfc7/")
+            self.assertEqual(payload["profile_url"], "/@sovereign_rfc7")
             self.assertEqual(payload["link_deck_url"], "https://link.iyou.me/@sovereign_rfc7")
             self.assertNotIn(ED25519_BYTES_HEX, json_resp.content.decode())
             self.assertNotIn(ED25519_FAKE_NPUB, json_resp.content.decode())
-
-            resp = self.client.get("/@sovereign_rfc7", follow=True)
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.context["hex_pubkey"], "")
-        self.assertNotContains(resp, ED25519_FAKE_NPUB)
 
     def test_nip05_never_emits_ed25519_fallback_key(self):
         resp = self.client.get("/.well-known/nostr.json?name=sovereign_rfc7")
@@ -232,7 +229,7 @@ class UnifiedProfileAuthorHydrationTests(TestCase):
             self.assertEqual(n["author_handle"], "zork_rfc7")
             self.assertEqual(n["author_did"], SOVEREIGN_DID)
             self.assertEqual(n["author_avatar"], "https://cdn.iyou.me/zork.png")
-            self.assertEqual(n["author_url"], f"/profile/{SECP256K1_NPUB}/")
+            self.assertEqual(n["author_url"], "/@zork_rfc7")
             self.assertTrue(n["is_ecosystem_member"])
             self.assertTrue(n["is_iyou_native"])
             self.assertTrue(n["is_sovereign"])
@@ -292,7 +289,7 @@ class ContextProcessorEnclaveContractTests(TestCase):
         self.assertContains(resp, 'id="persona-identity-nostr"')
         self.assertContains(resp, SECP256K1_NPUB)
         self.assertContains(resp, 'id="persona-public-profile-link"')
-        self.assertContains(resp, "https://wun.iyou.me/enclave_peer")
+        self.assertContains(resp, "https://wun.iyou.me/@enclave_peer")
 
     def test_slug_falls_back_to_did_never_spaced_label_when_no_handle(self):
         self.deck.delete()

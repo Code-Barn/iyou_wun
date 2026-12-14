@@ -29,7 +29,7 @@
         </div>
       </div>
 
-      <a href="{% if user_npub %}{% url 'profile' npub=user_npub %}{% else %}#{% endif %}" 
+      <a href="{% if user_profile_url %}{{ user_profile_url }}{% elif user_npub %}{% url 'profile' npub=user_npub %}{% else %}#{% endif %}" 
          class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400 border border-violet-200 dark:border-violet-800/60 text-xs font-mono font-medium hover:bg-violet-100 dark:hover:bg-violet-900/50 transition">
         <span>↗ View Live Profile</span>
       </a>

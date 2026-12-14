@@ -57,9 +57,11 @@ from services.poly_client import PolyClient, PolyConnectionError
 from .did_kit import b58decode, get_node_signing_key, get_public_key_hex, issue_vc
 from .identity import (
     _assign_handle_if_safe,
+    apply_link_profile_to_user,
     decorate_author_identity,
     fetch_link_profile_by_did,
     get_ecosystem_pubkeys,
+    has_custom_link_handle,
     hydrate_deck_from_link,
     invalidate_author_identity,
     invalidate_ecosystem_cache,
@@ -2385,8 +2387,13 @@ def api_sync_profile_from_link(request):
 
     synced = {}
     update_fields = []
-    if link_data.get("handle") and _assign_handle_if_safe(deck, link_data["handle"], force_update=True):
-        update_fields.append("handle")
+    handle_fields = (
+        _assign_handle_if_safe(deck, link_data["handle"], force_update=True)
+        if link_data.get("handle")
+        else []
+    )
+    if handle_fields:
+        update_fields.extend(handle_fields)
     if link_data.get("display_name"):
         deck.display_name = link_data["display_name"][:100]
         update_fields.append("display_name")
@@ -2435,6 +2442,7 @@ def api_sync_profile_from_link(request):
             request.session["user_avatar_url"] = synced["avatar_url"]
         if synced.get("display_name"):
             request.session["user_display_name"] = synced["display_name"]
+        request.session["identity_hydrated_at"] = int(time.time())
         if hasattr(request.session, "modified"):
             request.session.modified = True
 
@@ -4931,9 +4939,57 @@ def api_gallery(request):
 class ProfileView(TemplateView):
     template_name = "profile.html"
 
+    @staticmethod
+    def _canonical_handle(deck) -> str:
+        if not has_custom_link_handle(deck):
+            return ""
+        base = (deck.handle or "").strip().lstrip("@").lower()
+        return f"{base}[{deck.discriminator}]" if deck.discriminator else base
+
+    def get(self, request, *args, **kwargs):
+        handle = kwargs.get("handle")
+        if handle is not None:
+            accept_header = request.headers.get("Accept", "") or request.META.get("HTTP_ACCEPT", "")
+            wants_json = (
+                "application/json" in accept_header
+                or request.GET.get("format", "").lower() == "json"
+            )
+            if wants_json:
+                raw_handle = (handle or "").strip().lower()
+                disc_raw = kwargs.get("disc")
+                disc = int(disc_raw) if disc_raw is not None else 0
+                target_deck = (
+                    UserLinkDeck.objects.select_related("user")
+                    .filter(handle=raw_handle, discriminator=disc)
+                    .first()
+                )
+                canonical = self._canonical_handle(target_deck)
+                iyou_link_base = getattr(
+                    settings, "IYOU_LINK_BASE_URL", "https://link.iyou.me"
+                ).rstrip("/")
+                if target_deck is None or not target_deck.is_public or not canonical:
+                    response = JsonResponse({"error": "Deck not found"}, status=404)
+                    response["Access-Control-Allow-Origin"] = "*"
+                    return response
+                response = JsonResponse(
+                    {
+                        "handle": canonical,
+                        "profile_url": f"/@{canonical}",
+                        "link_deck_url": f"{iyou_link_base}/@{canonical}",
+                    },
+                    status=200,
+                )
+                response["Access-Control-Allow-Origin"] = "*"
+                return response
+        return super().get(request, *args, **kwargs)
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         identifier = kwargs.get("npub")
+        if not identifier and kwargs.get("handle"):
+            raw_handle = (kwargs.get("handle") or "").strip().lower()
+            disc_raw = kwargs.get("disc")
+            identifier = f"{raw_handle}[{int(disc_raw)}]" if disc_raw is not None else raw_handle
 
         # Tier 1 self-heal: a legacy DID-hash in deck.nostr_pubkey would hide the
         # user's own custodial-signed posts from their Profile & Wall.
@@ -4986,7 +5042,8 @@ class ProfileView(TemplateView):
         link_profile = None
 
         if owner_deck:
-            needs_link_fallback = not (
+            needs_handle_refresh = not has_custom_link_handle(owner_deck)
+            needs_link_fallback = needs_handle_refresh or not (
                 (getattr(owner_deck, "display_name", "") or "").strip()
                 and (owner_deck.headline or "").strip()
                 and (owner_deck.avatar_url or "").strip()
@@ -4994,7 +5051,37 @@ class ProfileView(TemplateView):
             )
             if needs_link_fallback and owner_deck.user_id and owner_deck.user.username:
                 link_profile = fetch_link_profile_by_did(owner_deck.user.username)
+                if needs_handle_refresh and link_profile and link_profile.get("handle"):
+                    is_self_req = (
+                        self.request.user.is_authenticated
+                        and self.request.user.username == owner_deck.user.username
+                    )
+                    refreshed = apply_link_profile_to_user(
+                        owner_deck.user,
+                        link_profile,
+                        request=self.request if is_self_req else None,
+                    )
+                    if refreshed is not None:
+                        owner_deck = refreshed
+        elif owner_user and owner_user.username.startswith("did:"):
+            link_profile = fetch_link_profile_by_did(owner_user.username)
+            if link_profile and link_profile.get("handle"):
+                is_self_req = (
+                    self.request.user.is_authenticated
+                    and self.request.user.username == owner_user.username
+                )
+                refreshed = apply_link_profile_to_user(
+                    owner_user,
+                    link_profile,
+                    request=self.request if is_self_req else None,
+                )
+                if refreshed is not None:
+                    owner_deck = refreshed
 
+        has_public_link_deck = bool(owner_deck and has_custom_link_handle(owner_deck))
+        canonical_deck_handle = self._canonical_handle(owner_deck) if has_public_link_deck else ""
+
+        if owner_deck:
             resolved_display_name = (
                 (getattr(owner_deck, "display_name", "") or "").strip()
                 or ((link_profile or {}).get("display_name") or "").strip()
@@ -5012,11 +5099,11 @@ class ProfileView(TemplateView):
                 or ((link_profile or {}).get("banner_url") or "").strip()
             )
             resolved_nip05 = (
-                (getattr(owner_deck, "nip05", "") or "").strip()
+                ((getattr(owner_deck, "nip05", "") or "").strip() if has_public_link_deck else "")
                 or ((link_profile or {}).get("nip05") or "").strip()
             )
             profile = {
-                "name": resolved_display_name or owner_deck.handle or "",
+                "name": resolved_display_name or canonical_deck_handle or "",
                 "display_name": resolved_display_name,
                 "about": resolved_about,
                 "picture": resolved_picture,
@@ -5075,6 +5162,8 @@ class ProfileView(TemplateView):
         context["owner_deck"] = owner_deck
         context["link_deck"] = owner_deck
         context["deck"] = owner_deck
+        context["has_public_link_deck"] = has_public_link_deck
+        context["canonical_deck_handle"] = canonical_deck_handle
 
         is_iyou_native = bool(
             is_owner
@@ -5085,7 +5174,7 @@ class ProfileView(TemplateView):
         context["is_iyou_native"] = is_iyou_native
         context["relays"] = get_relays_for_request(self.request)
         context["relay_count"] = len(context["relays"])
-        context["profile_handle"] = owner_deck.handle if owner_deck else (profile.get("name") or "")
+        context["profile_handle"] = canonical_deck_handle if has_public_link_deck else (profile.get("name") or "")
 
         context["user_pubkey"] = (
             get_effective_user_pubkey(self.request)
@@ -5166,7 +5255,7 @@ def _get_user_deck(user):
 
 
 class LinkDeckView(View):
-    """Redirect legacy /@<handle> and /u/<did_key>/ routes to /profile/<target>/.
+    """Redirect /u/<did_key>/ to canonical /@<handle> when claimed, else /profile/<did_key>/.
 
     Standalone Link Decks live exclusively on https://link.iyou.me/@<handle>.
     JSON clients requesting Accept: application/json or ?format=json receive a
@@ -5183,9 +5272,10 @@ class LinkDeckView(View):
 
     @staticmethod
     def _canonical_handle(deck) -> str:
-        if deck is None or not deck.handle:
+        if not has_custom_link_handle(deck):
             return ""
-        return f"{deck.handle}[{deck.discriminator}]" if deck.discriminator else deck.handle
+        base = (deck.handle or "").strip().lstrip("@").lower()
+        return f"{base}[{deck.discriminator}]" if deck.discriminator else base
 
     def get(self, request, *args, **kwargs):
         handle = kwargs.get("handle")
@@ -5211,15 +5301,16 @@ class LinkDeckView(View):
                 response = JsonResponse(
                     {
                         "handle": canonical,
-                        "profile_url": self._profile_url_for(canonical),
+                        "profile_url": f"/@{canonical}",
                         "link_deck_url": f"{iyou_link_base}/@{canonical}",
                     },
                     status=200,
                 )
                 response["Access-Control-Allow-Origin"] = "*"
                 return response
-            target_identifier = canonical if canonical else did_key
-            return HttpResponseRedirect(self._profile_url_for(target_identifier))
+            if canonical:
+                return HttpResponseRedirect(f"/@{canonical}")
+            return HttpResponseRedirect(self._profile_url_for(did_key))
 
         raw_handle = (handle or "").strip().lower()
         disc = int(disc_raw) if disc_raw else 0
@@ -5239,7 +5330,7 @@ class LinkDeckView(View):
             response = JsonResponse(
                 {
                     "handle": canonical,
-                    "profile_url": self._profile_url_for(canonical),
+                    "profile_url": f"/@{canonical}",
                     "link_deck_url": f"{iyou_link_base}/@{canonical}",
                 },
                 status=200,
@@ -5248,7 +5339,7 @@ class LinkDeckView(View):
             return response
 
         target_identifier = canonical if canonical else full_handle
-        return HttpResponseRedirect(self._profile_url_for(target_identifier))
+        return HttpResponseRedirect(f"/@{target_identifier}")
 
 
 @login_required

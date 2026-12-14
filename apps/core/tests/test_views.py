@@ -1996,10 +1996,7 @@ class FeedModernizationAndExternalAttributionTest(TestCase):
         )
 
         with patch("apps.core.views.relay_req", return_value={}):
-            redirect_resp = self.client.get("/@ogdeck")
-            self.assertEqual(redirect_resp.status_code, 302)
-            self.assertEqual(redirect_resp["Location"], "/profile/ogdeck/")
-            response = self.client.get("/@ogdeck", follow=True)
+            response = self.client.get("/@ogdeck")
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, '<meta property="og:title" content="ogdeck (@ogdeck@iyou.me)"')

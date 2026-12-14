@@ -92,12 +92,9 @@ class ContactManagerDeckTests(TestCase):
             return self.client.get(url, follow=follow)
 
     def test_deck_renders_follow_button_for_authenticated_viewer(self):
-        """Ensures /@handle redirects to /profile/<handle>/ and shows follow buttons for other users."""
+        """Ensures /@handle renders ProfileView directly and shows follow buttons for other users."""
         self.client.force_login(self.viewer)
-        redirect_resp = self._get_deck("/@deckfriend", follow=False)
-        self.assertEqual(redirect_resp.status_code, 302)
-        self.assertEqual(redirect_resp["Location"], "/profile/deckfriend/")
-        response = self._get_deck("/@deckfriend", follow=True)
+        response = self._get_deck("/@deckfriend", follow=False)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'id="follow-action-btn"')
         self.assertContains(response, f'data-follow-target="{self.owner_hex}"')

@@ -109,8 +109,8 @@
             {% firstof profile.display_name profile.name owner_deck.display_name target_npub|truncatechars:18 %}
           </h1>
           
-          {% if owner_deck and owner_deck.handle %}
-          <a href="{{ iyou_link_base_url }}/@{{ owner_deck.handle }}" target="_blank" rel="noopener noreferrer" title="Open full Link Deck on iyou_link" class="text-xs font-mono text-violet-600 dark:text-violet-400 hover:underline">@{{ owner_deck.handle }}</a>
+          {% if has_public_link_deck %}
+          <a href="{{ iyou_link_base_url }}/@{{ canonical_deck_handle|default:owner_deck.handle }}" target="_blank" rel="noopener noreferrer" title="Open full Link Deck on iyou_link" class="text-xs font-mono text-violet-600 dark:text-violet-400 hover:underline">@{{ canonical_deck_handle|default:owner_deck.handle }}</a>
           {% elif profile.handle %}
           <span class="text-xs font-mono text-slate-500 dark:text-slate-400">@{{ profile.handle }}</span>
           {% endif %}
@@ -146,15 +146,15 @@
         <div class="text-sm sm:text-[15px] text-slate-700 dark:text-slate-300 leading-relaxed max-w-3xl whitespace-pre-line pt-1">{{ profile.about|linebreaksbr }}</div>
         {% endif %}
 
-        {% if deck and deck.handle %}
+        {% if has_public_link_deck %}
         <div id="profile-link-deck-embed-wrap" class="mt-3">
           <iframe
             id="profile-link-deck-iframe"
-            src="{{ iyou_link_base_url }}/@{{ deck.handle }}?embed=profile&host=wun"
+            src="{{ iyou_link_base_url }}/@{{ canonical_deck_handle|default:deck.handle }}?embed=profile&host=wun"
             class="w-full border-0 overflow-hidden transition-[height] duration-200 ease-out"
-            style="height: 88px;"
+            style="height: 0px;"
             loading="lazy"
-            title="@{{ deck.handle }} Link Deck">
+            title="@{{ canonical_deck_handle|default:deck.handle }} Link Deck">
           </iframe>
           {% if is_owner %}
           <div id="profile-link-deck-owner-empty" class="hidden mt-1">
@@ -163,6 +163,15 @@
             </a>
           </div>
           {% endif %}
+        </div>
+        {% elif is_owner %}
+        <div id="profile-link-deck-claim-cta" class="mt-3">
+          <a href="{{ iyou_link_base_url }}/manager"
+             target="_blank"
+             rel="noopener noreferrer"
+             class="inline-flex items-center gap-1.5 text-xs font-mono text-violet-600 dark:text-violet-400 hover:underline">
+            + Claim your @handle &amp; set up your Link Deck ↗
+          </a>
         </div>
         {% endif %}
       </div>
@@ -286,6 +295,7 @@
     if (!wrap || !iframe) return;
     var rawHeight = Number(event.data.height);
     if (event.data.empty || rawHeight === 0) {
+      iframe.style.height = "0px";
       iframe.classList.add("hidden");
       if (ownerEmpty) {
         ownerEmpty.classList.remove("hidden");

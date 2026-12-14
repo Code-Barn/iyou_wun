@@ -73,17 +73,79 @@ def user_identity(request):
         context["enclave_profile_slug"] = ""
         context["enclave_protocol_identifiers"] = []
         return context
+    from .identity import (
+        apply_link_profile_to_user,
+        fetch_link_profile_by_did,
+        has_custom_link_handle,
+        is_placeholder_handle,
+    )
     from .views import hex_to_npub
     from .models import UserLinkDeck
+    import time
 
     deck = UserLinkDeck.objects.filter(user=request.user).first()
     session = request.session if hasattr(request, "session") else {}
+    session_did = (
+        session.get("user_did") or session.get("custodial_did")
+        if hasattr(request, "session")
+        else None
+    )
+    username = getattr(request.user, "username", "") or ""
+    user_did = session_did or username
+
+    # RFC-007 lazy fail-open by-did TTL refresh: 60s without a custom handle, 300s once set.
+    if (
+        isinstance(user_did, str)
+        and user_did.startswith("did:")
+        and getattr(settings, "IYOU_LINK_BY_DID_ENABLED", True)
+    ):
+        ttl_seconds = 300 if has_custom_link_handle(deck) else 60
+        last_hydrated = session.get("identity_hydrated_at") if hasattr(session, "get") else None
+        now_ts = int(time.time())
+        needs_refresh = True
+        if last_hydrated is not None and not isinstance(last_hydrated, bool):
+            try:
+                needs_refresh = (now_ts - int(last_hydrated)) >= ttl_seconds
+            except (TypeError, ValueError):
+                needs_refresh = True
+        if needs_refresh:
+            try:
+                info = fetch_link_profile_by_did(user_did, force_refresh=True)
+                if info:
+                    refreshed_deck = apply_link_profile_to_user(
+                        request.user,
+                        info,
+                        request=request,
+                    )
+                    if refreshed_deck is not None:
+                        deck = refreshed_deck
+                    else:
+                        deck = UserLinkDeck.objects.filter(user=request.user).first()
+            except Exception:
+                pass
+            if hasattr(request, "session") and hasattr(request.session, "__setitem__"):
+                request.session["identity_hydrated_at"] = now_ts
+                if hasattr(request.session, "modified"):
+                    request.session.modified = True
+
     avatar_url = (deck.avatar_url if (deck and deck.avatar_url) else "") or str(session.get("user_avatar_url") or "")
-    session_handle = str(session.get("user_handle") or "").strip().lstrip("@")
-    raw_deck_handle = deck.handle.lstrip("@") if (deck and deck.handle) else ""
+    raw_session_handle = str(session.get("user_handle") or "").strip().lstrip("@")
+    session_handle = (
+        "" if is_placeholder_handle(raw_session_handle, username=username) else raw_session_handle
+    )
+    if deck and has_custom_link_handle(deck):
+        base_deck_handle = (deck.handle or "").strip().lstrip("@")
+        raw_deck_handle = (
+            f"{base_deck_handle}[{deck.discriminator}]"
+            if getattr(deck, "discriminator", 0)
+            else base_deck_handle
+        )
+    else:
+        raw_deck_handle = ""
     effective_handle = raw_deck_handle or session_handle
     handle = f"@{effective_handle}" if effective_handle else ""
-    user_nip05 = (deck.nip05 if (deck and deck.nip05) else "") or str(session.get("user_nip05") or "")
+    raw_deck_nip05 = deck.nip05 if (deck and has_custom_link_handle(deck) and deck.nip05) else ""
+    user_nip05 = raw_deck_nip05 or str(session.get("user_nip05") or "")
 
     persona_name = session.get("active_persona_name", "")
     level = session.get("active_persona_level", session.get("derivation_level", 1))
@@ -112,13 +174,6 @@ def user_identity(request):
     else:
         display_name = ""
 
-    session_did = (
-        session.get("user_did") or session.get("custodial_did")
-        if hasattr(request, "session")
-        else None
-    )
-    username = getattr(request.user, "username", "") or ""
-    user_did = session_did or username
     is_did_key = str(user_did).startswith("did:key:") or str(username).startswith("did:key:")
 
     account_tier = request.session.get("account_tier") if hasattr(request, "session") else None
@@ -154,7 +209,11 @@ def user_identity(request):
     legacy_handle = ""
     if effective_handle:
         legacy_handle = effective_handle
-    elif request.user.username and not request.user.username.startswith("did:"):
+    elif (
+        request.user.username
+        and not request.user.username.startswith("did:")
+        and not is_placeholder_handle(request.user.username, username=username)
+    ):
         legacy_handle = request.user.username
 
     from .context import get_dependent_context
@@ -163,11 +222,14 @@ def user_identity(request):
     limit_json = "Infinity" if limit == float("inf") else str(limit)
 
     from django.urls import reverse
-    profile_target = legacy_handle or npub or pubkey or request.user.username
-    try:
-        user_profile_url = reverse("profile", kwargs={"npub": profile_target}) if profile_target else "/dashboard"
-    except Exception:
-        user_profile_url = f"/profile/{profile_target}/" if profile_target else "/dashboard"
+    if effective_handle:
+        user_profile_url = f"/@{effective_handle}"
+    else:
+        profile_target = legacy_handle or npub or pubkey or user_did or request.user.username
+        try:
+            user_profile_url = reverse("profile", kwargs={"npub": profile_target}) if profile_target else "/dashboard"
+        except Exception:
+            user_profile_url = f"/profile/{profile_target}/" if profile_target else "/dashboard"
 
     enclave_profile_slug = legacy_handle or user_did
     if npub:

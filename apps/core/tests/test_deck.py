@@ -162,50 +162,54 @@ class DeckRoutingTests(TestCase):
 
     def test_at_handle_route_resolves(self):
         response, _ = self._get_with_relays_down("/@alice")
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response["Location"], "/profile/alice/")
-        followed, _ = self._get_with_relays_down("/@alice", follow=True)
-        self.assertEqual(followed.status_code, 200)
-        self.assertTemplateUsed(followed, "profile.html")
-        self.assertContains(followed, "@alice")
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "profile.html")
+        self.assertContains(response, "@alice")
 
     def test_trailing_slash_tolerated(self):
         response, _ = self._get_with_relays_down("/@alice/")
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response["Location"], "/profile/alice/")
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "profile.html")
+        self.assertContains(response, "@alice")
 
     def test_discriminated_route_resolves(self):
         response, _ = self._get_with_relays_down("/@alice[1]")
-        self.assertEqual(response.status_code, 302)
-        self.assertIn(response["Location"], ("/profile/alice[1]/", "/profile/alice%5B1%5D/"))
-        followed, _ = self._get_with_relays_down("/@alice[1]", follow=True)
-        self.assertEqual(followed.status_code, 200)
-        self.assertTemplateUsed(followed, "profile.html")
-        self.assertEqual(followed.context["owner_deck"].pk, self.bob_deck.pk)
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "profile.html")
+        self.assertEqual(response.context["owner_deck"].pk, self.bob_deck.pk)
 
-    def test_unknown_discriminator_redirects_to_profile(self):
+    def test_unknown_discriminator_renders_profile_not_found(self):
         response, _ = self._get_with_relays_down("/@alice[10]")
-        self.assertEqual(response.status_code, 302)
-        self.assertIn(response["Location"], ("/profile/alice[10]/", "/profile/alice%5B10%5D/"))
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "profile.html")
+        self.assertIn("Peer Not Found", response.content.decode())
 
-    def test_unknown_handle_redirects_to_profile(self):
+    def test_unknown_handle_renders_profile_not_found(self):
         response, _ = self._get_with_relays_down("/@ghost")
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response["Location"], "/profile/ghost/")
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "profile.html")
+        self.assertIn("Peer Not Found", response.content.decode())
 
     def test_invalid_handle_not_routed(self):
         response = self.client.get("/@BadHandle")
         self.assertEqual(response.status_code, 404)
 
-    def test_did_fallback_redirects_to_profile_302(self):
+    def test_did_fallback_redirects_to_canonical_handle_302(self):
         response = self.client.get(f"/u/{self.alice.username}/")
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response["Location"], "/profile/alice/")
+        self.assertEqual(response["Location"], "/@alice")
 
-    def test_did_fallback_redirects_discriminated_profile_302(self):
+    def test_did_fallback_redirects_discriminated_handle_302(self):
         response = self.client.get(f"/u/{self.bob.username}/")
         self.assertEqual(response.status_code, 302)
-        self.assertIn(response["Location"], ("/profile/alice[1]/", "/profile/alice%5B1%5D/"))
+        self.assertEqual(response["Location"], "/@alice[1]")
+
+    def test_did_fallback_with_placeholder_handle_redirects_to_did_profile(self):
+        placeholder_user = User.objects.create_user(username="did:key:z6Mkpeerplacehold1")
+        UserLinkDeck.objects.create(user=placeholder_user, handle="peer-jpxreiah")
+        response = self.client.get(f"/u/{placeholder_user.username}/")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], f"/profile/{placeholder_user.username}/")
 
     def test_deck_routes_omit_floating_chat_dock_for_anonymous(self):
         """Redirected /@handle and /u/<did>/ profile pages omit chat dock for logged-out visitors."""
@@ -270,7 +274,7 @@ class DeckRoutingTests(TestCase):
         self.assertEqual(response.headers["Content-Type"], "application/json")
         data = response.json()
         self.assertEqual(data["handle"], deck.handle)
-        self.assertEqual(data["profile_url"], "/profile/alice/")
+        self.assertEqual(data["profile_url"], "/@alice")
         self.assertEqual(data["link_deck_url"], "https://link.iyou.me/@alice")
         self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
 
@@ -281,7 +285,7 @@ class DeckRoutingTests(TestCase):
         self.assertEqual(response.headers["Content-Type"], "application/json")
         data = response.json()
         self.assertEqual(data["handle"], deck.handle)
-        self.assertEqual(data["profile_url"], "/profile/alice/")
+        self.assertEqual(data["profile_url"], "/@alice")
         self.assertEqual(data["link_deck_url"], "https://link.iyou.me/@alice")
         self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
 
@@ -300,7 +304,7 @@ class DeckRoutingTests(TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["handle"], "alice[1]")
-        self.assertIn(data["profile_url"], ("/profile/alice[1]/", "/profile/alice%5B1%5D/"))
+        self.assertEqual(data["profile_url"], "/@alice[1]")
         self.assertEqual(data["link_deck_url"], "https://link.iyou.me/@alice[1]")
 
 
@@ -496,10 +500,7 @@ class VerifiedBadgeRenderingTests(TestCase):
         deck.verified_at = timezone.now()
         deck.save()
         with patch("apps.core.views.relay_req", return_value={}):
-            redirect_resp = self.client.get("/@badged")
-            self.assertEqual(redirect_resp.status_code, 302)
-            self.assertEqual(redirect_resp["Location"], "/profile/badged/")
-            response = self.client.get("/@badged", follow=True)
+            response = self.client.get("/@badged")
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "\u2713 VERIFIED")
 
@@ -507,10 +508,7 @@ class VerifiedBadgeRenderingTests(TestCase):
         owner = User.objects.create_user(username="did:key:z6Mkbadgeoff")
         claim_handle(owner, "plainbadge")
         with patch("apps.core.views.relay_req", return_value={}):
-            redirect_resp = self.client.get("/@plainbadge")
-            self.assertEqual(redirect_resp.status_code, 302)
-            self.assertEqual(redirect_resp["Location"], "/profile/plainbadge/")
-            response = self.client.get("/@plainbadge", follow=True)
+            response = self.client.get("/@plainbadge")
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, "VERIFIED")
 

@@ -31,6 +31,9 @@ class HasCustomLinkHandleTests(TestCase):
             "didkeyz6mkhaxg",
             "didwebiyoumeuser123",
             "did:web:iyou.me:user:123",
+            "peer-jpxreiah",
+            "peer-1234abcd",
+            "web_0123456789ab",
         ):
             deck = UserLinkDeck(user=did_key_user, handle=placeholder)
             with self.subTest(placeholder=placeholder):

@@ -8,6 +8,7 @@ Conforms strictly to ecosystem specification SPEC-008.
 from __future__ import annotations
 
 import ipaddress
+import time
 from typing import Callable
 
 from django.conf import settings
@@ -153,6 +154,13 @@ class OnboardingReturnMiddleware:
                             request=request,
                             overwrite_look=True,
                         )
+                    elif session is not None:
+                        session["identity_hydrated_at"] = int(time.time())
+                        if hasattr(session, "modified"):
+                            session.modified = True
                 except Exception:
-                    pass
+                    if session is not None:
+                        session["identity_hydrated_at"] = int(time.time())
+                        if hasattr(session, "modified"):
+                            session.modified = True
         return self.get_response(request)

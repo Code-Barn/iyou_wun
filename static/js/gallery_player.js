@@ -339,7 +339,7 @@
                 type: itemType,
                 caption: caption || "",
                 author: authorHandle || authorName || "",
-                authorUrl: authorHandle ? "/profile/" + authorHandle + "/" : "",
+                authorUrl: authorHandle ? "/@" + String(authorHandle).replace(/^@/, "") : "",
                 date: ""
             });
             idx = lightboxItems.length - 1;

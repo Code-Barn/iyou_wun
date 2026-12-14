@@ -65,7 +65,7 @@ urlpatterns = [
 urlpatterns += [
     re_path(
         r"^@(?P<handle>[a-z0-9_-]{3,32})(?:\[(?P<disc>\d+)\])?/?$",
-        views.LinkDeckView.as_view(),
+        views.ProfileView.as_view(),
         name="link_deck",
     ),
     path("u/<str:did_key>/", views.LinkDeckView.as_view(), name="link_deck_did"),

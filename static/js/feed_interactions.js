@@ -1319,10 +1319,6 @@
         var route = resolveAuthorRouteId(note, pubkey, authorHandle);
         var routingId = route.id;
         var authorUrl = note.author_url || (routingId ? "/profile/" + encodeURIComponent(routingId) + "/" : "#");
-        // A stale /@<handle> author_url from an older payload must never win.
-        if (authorUrl.indexOf("/@") === 0) {
-            authorUrl = routingId ? "/profile/" + encodeURIComponent(routingId) + "/" : "#";
-        }
 
         // Canonical truncated npub fallback (npub1xxxx…yyyy), matching Python identity.py.
         function formatShortNpub(rawNpub, rawPubkey) {
@@ -1938,7 +1934,7 @@
         // Check the full normalized data-author-candidates list (plus data-identifier)
         // so notes from the profile owner's Secp256k1 key are never dropped by the
         // active circle filter on their own profile page.
-        const isProfileView = /^\/(profile|u)\//.test(window.location.pathname);
+        const isProfileView = /^\/(profile\/|u\/|@)/.test(window.location.pathname);
         const profileTarget = isProfileView
             ? String((container.getAttribute && container.getAttribute('data-identifier')) || '').toLowerCase()
             : '';
