@@ -4840,3 +4840,43 @@ class CircleAwareRelaySetTests(TestCase):
         self.assertEqual(queried, DEFAULT_RELAYS)
         for wan in PUBLIC_RELAYS:
             self.assertNotIn(wan, queried)
+
+
+class IyouFilePickerIntegrationTests(TestCase):
+    """iyou_file base URL propagation, picker SDK loading, and offline fallback."""
+
+    def test_satellite_urls_exposes_iyou_file_base_url(self):
+        from django.test import RequestFactory
+        from apps.core.context_processors import satellite_urls
+
+        request = RequestFactory().get("/")
+        with override_settings(IYOU_FILE_BASE_URL="https://file.iyou.me"):
+            self.assertEqual(
+                satellite_urls(request)["IYOU_FILE_BASE_URL"], "https://file.iyou.me"
+            )
+        # Trailing slashes are normalized so the SDK URL never doubles up.
+        with override_settings(IYOU_FILE_BASE_URL="http://127.0.0.1:8033/"):
+            self.assertEqual(
+                satellite_urls(request)["IYOU_FILE_BASE_URL"], "http://127.0.0.1:8033"
+            )
+
+    def test_feed_propagates_iyou_file_base_url_and_picker_sdk(self):
+        from django.templatetags.static import static
+
+        with patch("apps.core.views.relay_req", return_value={}):
+            with override_settings(IYOU_FILE_BASE_URL="https://file.iyou.me"):
+                response = self.client.get(reverse("feed"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'window.IYOU_FILE_BASE_URL = "https://file.iyou.me"')
+        self.assertContains(response, "https://file.iyou.me/static/js/file_picker_embed.js")
+        self.assertContains(
+            response, f'data-fallback-src="{static("js/file_picker_embed.js")}"'
+        )
+
+    def test_vendored_picker_sdk_is_present_for_offline_fallback(self):
+        sdk = settings.BASE_DIR / "static" / "js" / "file_picker_embed.js"
+        self.assertTrue(sdk.exists())
+        src = sdk.read_text()
+        self.assertIn("global.IyouFilePicker = sdk", src)
+        self.assertIn("iyou:file:selected", src)

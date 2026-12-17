@@ -2406,3 +2406,144 @@ class FetchProfileDataCivicPollsTest(TestCase):
         self.assertTrue(post.get("is_proposal"))
         self.assertEqual(post.get("poll_options"), ["Approve", "Reject"])
 
+
+
+class IyouFileComposerRenderTests(TestCase):
+    """Compact keyhole-floppy iyou_file trigger in the "Post to Nostr" composer."""
+
+    def _render_feed(self):
+        from django.contrib.auth.models import AnonymousUser
+        from django.template.loader import render_to_string
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/feed")
+        request.user = AnonymousUser()
+        return render_to_string(
+            "feed.html",
+            {
+                "notes": [],
+                "feed_mode": "main",
+                "user_pubkey": "a" * 64,
+                "request": request,
+            },
+            request=request,
+        )
+
+    def test_composer_renders_compact_icon_only_keyhole_floppy_trigger(self):
+        import re
+
+        html = self._render_feed()
+        match = re.search(r'<button[^>]*id="btn-attach-encrypted-file"[\s\S]*?</button>', html)
+        self.assertIsNotNone(match, "#btn-attach-encrypted-file must render in the composer toolbar")
+        button = match.group(0)
+        self.assertIn('type="button"', button)
+        self.assertIn(
+            'class="p-2 rounded-lg text-slate-500 hover:text-cyan-600 dark:text-slate-400 '
+            'dark:hover:text-cyan-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0"',
+            button,
+        )
+        self.assertIn('title="Attach Encrypted File (iyou_file)"', button)
+        self.assertIn('aria-label="Attach Encrypted File"', button)
+        self.assertIn('class="w-5 h-5"', button)
+        self.assertIn('viewBox="0 0 24 24"', button)
+        self.assertIn('d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"', button)
+        self.assertIn('<circle cx="12" cy="14.5" r="4.25"/>', button)
+        # Compact icon-only: no inline text label and no duplicate paperclip.
+        self.assertNotIn("<span", button)
+        self.assertNotIn("📎", button)
+
+    def test_composer_renders_staged_encrypted_file_chip_container(self):
+        html = self._render_feed()
+        self.assertIn('id="staged-encrypted-file-chip"', html)
+        self.assertIn('data-role="staged-encrypted-file-chip"', html)
+
+
+class IyouFileTransferCardRenderTests(TestCase):
+    """Zero-knowledge iyou_file transfer cards in server-rendered thread posts."""
+
+    SHA256 = "ab" * 32
+    FRAGMENT = "Zm9vYmFyLWRlay1mcmFnbWVudA"
+
+    def _render_thread(self, content):
+        from django.contrib.auth.models import AnonymousUser
+        from django.template.loader import render_to_string
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/feed")
+        request.user = AnonymousUser()
+        note = {
+            "id": "iyou_file_note",
+            "kind": 1,
+            "pubkey": "a" * 64,
+            "npub": "npub1iyoufile",
+            "author_name": "Vault Peer",
+            "content": content,
+            "created_at": 1700000000,
+            "created_at_epoch": 1700000000,
+            "tags": [["t", "iyou-file"]],
+            "replies": [],
+        }
+        return render_to_string(
+            "includes/_thread_post.html", {"note": note, "request": request}, request=request
+        )
+
+    @staticmethod
+    def _visible_text(html):
+        import re
+
+        return re.sub(r"<[^>]*>", " ", html)
+
+    def test_production_share_url_renders_card_without_dek_leak(self):
+        url = f"https://file.iyou.me/d/{self.SHA256}#{self.FRAGMENT}"
+        html = self._render_thread(f"Backup attached: {url}")
+
+        self.assertIn('data-role="iyou-file-card"', html)
+        self.assertIn(f'data-sha256="{self.SHA256}"', html)
+        self.assertIn("Encrypted File Transfer", html)
+        self.assertIn("iyou_file", html)
+        self.assertIn("Zero-Knowledge E2EE", html)
+        self.assertIn("SHA-256 abababababab\u2026ababab", html)
+        self.assertIn("Open &amp; Decrypt", html)
+        self.assertIn(f'href="https://file.iyou.me/d/{self.SHA256}#{self.FRAGMENT}"', html)
+        self.assertIn('target="_blank" rel="noopener noreferrer"', html)
+
+        # The #<dek> fragment may only live inside the href attribute.
+        card = html[html.index('data-role="iyou-file-card"'):]
+        card = card[: card.index("</a></div>") + len("</a></div>")]
+        self.assertEqual(card.count(self.FRAGMENT), 1)
+        self.assertNotIn(self.FRAGMENT, self._visible_text(card))
+        self.assertNotIn(self.FRAGMENT, self._visible_text(html))
+
+    def test_loopback_share_url_with_trailing_slash_renders_card(self):
+        url = f"http://127.0.0.1:8033/d/{self.SHA256}/#{self.FRAGMENT}"
+        html = self._render_thread(url)
+
+        self.assertIn('data-role="iyou-file-card"', html)
+        self.assertIn("127.0.0.1:8033", html)
+        self.assertNotIn(self.FRAGMENT, self._visible_text(html))
+
+    def test_non_iyou_file_origin_does_not_render_card(self):
+        url = f"https://example.com/d/{self.SHA256}#{self.FRAGMENT}"
+        html = self._render_thread(url)
+
+        self.assertNotIn('data-role="iyou-file-card"', html)
+        self.assertIn("example.com", html)
+
+
+class IyouFileTemplateFilterTests(TestCase):
+    def test_filter_returns_input_unchanged_without_share_link(self):
+        from apps.core.templatetags.iyou_file_tags import iyou_file_cards
+
+        raw = "<b>plain</b> note with https://example.com/file.txt"
+        self.assertEqual(iyou_file_cards(raw), raw)
+
+    def test_filter_escapes_surrounding_text_but_keeps_card(self):
+        from apps.core.templatetags.iyou_file_tags import iyou_file_cards
+
+        sha = "cd" * 32
+        url = f"https://file.iyou.me/d/{sha}#c2VjcmV0"
+        html = str(iyou_file_cards(f"<script>alert(1)</script> {url}"))
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn('data-role="iyou-file-card"', html)
+        self.assertIn(url, html)

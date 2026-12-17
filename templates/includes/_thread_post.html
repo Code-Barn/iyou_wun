@@ -1,4 +1,4 @@
-{% load static i18n %}
+{% load static i18n iyou_file_tags %}
 <div class="flex items-start gap-3.5 sm:gap-4 relative group {% if is_ancestor %}pb-6{% endif %}" 
      data-note-card-id="{{ note.id }}" 
      data-author-pubkey="{{ note.pubkey }}"
@@ -198,7 +198,7 @@
 
     {% if note.display_content or note.content %}
     <div class="note-content-wrapper relative" data-clamped="false">
-      <div class="note-body-content text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 font-normal leading-relaxed break-words max-h-60 overflow-hidden transition-all duration-300">{{ note.display_content|default:note.content|linebreaksbr|safe }}</div>
+      <div class="note-body-content text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 font-normal leading-relaxed break-words max-h-60 overflow-hidden transition-all duration-300">{{ note.display_content|default:note.content|iyou_file_cards|linebreaksbr|safe }}</div>
       <button type="button"
               class="expand-note-btn hidden mt-1 text-xs font-mono text-violet-600 dark:text-violet-400 hover:underline font-semibold"
               onclick="toggleNoteClamp(this)">

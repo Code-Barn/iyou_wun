@@ -20,6 +20,12 @@
     var attachedMedia = null;
     var stagedMedia = [];
 
+    // iyou_file zero-knowledge attachment staged from the keyhole-floppy
+    // picker. Its shareUrl carries the #<dek> decryption fragment and is only
+    // ever appended to the note body, never to public Nostr tags.
+    var stagedEncryptedFile = null;
+    var iyouFilePickerFallbackPromise = null;
+
     // 15-second ceiling for the iyou_home signature-approval handshake. If the
     // bridge never returns a signed event inside this window (or its socket
     // drops while waiting), the composer is restored and the user is told to
@@ -245,6 +251,7 @@
         if (typeof clearQuoteAttachment === 'function') clearQuoteAttachment();
         if (typeof clearMediaAttachment === 'function') clearMediaAttachment();
         if (typeof clearComposerStagedMedia === 'function') clearComposerStagedMedia();
+        clearStagedEncryptedFile();
         attachedMedia = null;
         stagedMedia = [];
         quotedTarget = null;
@@ -480,13 +487,269 @@
         return false;
     }
 
+    // ---------- iyou_file Zero-Knowledge Attachments & Transfer Cards ----------
+
+    var IYOU_FILE_PRODUCTION_URL = "https://file.iyou.me";
+    var IYOU_FILE_LOCAL_PORT = "8033";
+    // Matches canonical share links from the production vault and the local
+    // dev server, with or without the trailing slash before the #<dek>.
+    var IYOU_FILE_SHARE_RE = /https?:\/\/(?:file\.iyou\.me|127\.0\.0\.1:8033|localhost:8033)\/d\/([0-9a-fA-F]{64})\/?#([A-Za-z0-9._~+\/=:%-]+)/g;
+
+    function isHttpLoopbackLocation() {
+        if (!window.location || window.location.protocol !== "http:") return false;
+        var hostname = String(window.location.hostname || "").toLowerCase();
+        return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
+    }
+
+    function getConfiguredIyouFileBaseUrl() {
+        var explicit = String((typeof window !== "undefined" && window.IYOU_FILE_BASE_URL) || "")
+            .trim()
+            .replace(/\/+$/, "");
+        // On local HTTP loopback the production default is not a real
+        // override: target the local iyou_file dev server instead.
+        if (isHttpLoopbackLocation() && (!explicit || explicit === IYOU_FILE_PRODUCTION_URL)) {
+            var host = String(window.location.hostname || "127.0.0.1");
+            var localHost = host === "localhost" ? "localhost" : "127.0.0.1";
+            return "http://" + localHost + ":" + IYOU_FILE_LOCAL_PORT;
+        }
+        return explicit || IYOU_FILE_PRODUCTION_URL;
+    }
+
+    function getAllowedIyouFileOrigins() {
+        var origins = ["https://file.iyou.me", "http://127.0.0.1:8033", "http://localhost:8033"];
+        try {
+            var configured = new URL(getConfiguredIyouFileBaseUrl());
+            if (configured.protocol === "https:" || configured.protocol === "http:") {
+                origins.push(configured.origin);
+            }
+        } catch (e) { /* ignore malformed override */ }
+        return origins;
+    }
+
+    function parseIyouFileShareUrl(rawUrl) {
+        if (!rawUrl || typeof rawUrl !== "string") return null;
+        var candidate = rawUrl.trim();
+        if (!/^https?:\/\//i.test(candidate)) return null;
+        var parsed;
+        try {
+            parsed = new URL(candidate);
+        } catch (e) {
+            return null;
+        }
+        if (getAllowedIyouFileOrigins().indexOf(parsed.origin) === -1) return null;
+        var pathMatch = parsed.pathname.match(/^\/d\/([0-9a-fA-F]{64})\/?$/);
+        if (!pathMatch) return null;
+        var fragment = String(parsed.hash || "").replace(/^#/, "");
+        if (!fragment || !/^[A-Za-z0-9._~+/=:%-]+$/.test(fragment)) return null;
+        return {
+            href: parsed.origin + "/d/" + pathMatch[1].toLowerCase() + "/#" + fragment,
+            origin: parsed.origin,
+            hostLabel: parsed.host,
+            sha256: pathMatch[1].toLowerCase(),
+            fragment: fragment,
+        };
+    }
+
+    function keyholeFloppySvg(svgClass) {
+        return '<svg class="' + svgClass + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/>' +
+            '<path d="M7 3v5h8V3"/>' +
+            '<circle cx="12" cy="14.5" r="4.25"/>' +
+            '<circle cx="12" cy="13.7" r="1.1" fill="currentColor" stroke="none"/>' +
+            '<path d="M11.3 14.5l-.4 2.1h2.2l-.4-2.1" fill="currentColor" stroke="none"/>' +
+            '</svg>';
+    }
+
+    function renderIyouFileCard(parsed) {
+        if (!parsed || !parsed.href || !parsed.sha256) return "";
+        var safeHref = escapeAttr(parsed.href);
+        var safeHost = escapeHtml(parsed.hostLabel || "file.iyou.me");
+        var shortSha = parsed.sha256.slice(0, 12) + "\u2026" + parsed.sha256.slice(-6);
+        return '<div class="my-2 rounded-xl border border-cyan-500/40 bg-slate-50 dark:bg-slate-900/95 text-slate-900 dark:text-slate-100 p-3 shadow-sm max-w-sm" data-role="iyou-file-card" data-sha256="' + escapeAttr(parsed.sha256) + '">' +
+            '<div class="flex items-start gap-2.5">' +
+            '<div class="w-9 h-9 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0" aria-hidden="true">' + keyholeFloppySvg("w-5 h-5") + '</div>' +
+            '<div class="min-w-0 flex-1">' +
+            '<div class="flex flex-wrap items-center gap-1.5">' +
+            '<span class="text-xs font-semibold text-slate-900 dark:text-slate-100">Encrypted File Transfer (<span class="font-mono">iyou_file</span>)</span>' +
+            '<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">Zero-Knowledge E2EE</span>' +
+            '</div>' +
+            '<div class="text-[11px] font-mono text-cyan-700 dark:text-cyan-400 truncate">' + safeHost + '</div>' +
+            '<div class="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">SHA-256 ' + escapeHtml(shortSha) + '</div>' +
+            '</div></div>' +
+            '<a href="' + safeHref + '" target="_blank" rel="noopener noreferrer" data-role="iyou-file-open-btn" class="mt-2.5 inline-flex items-center justify-center gap-1.5 w-full px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition shadow-sm no-underline">' +
+            '<span aria-hidden="true">🔓</span><span>Open &amp; Decrypt</span>' +
+            '</a></div>';
+    }
+
+    // Operates on already-escaped note HTML: swap iyou_file share URLs for rich
+    // zero-knowledge transfer cards while keeping the #<dek> out of card text.
+    function decorateIyouFileCards(escapedText) {
+        var text = escapedText == null ? "" : String(escapedText);
+        if (text.indexOf("/d/") === -1) return text;
+        IYOU_FILE_SHARE_RE.lastIndex = 0;
+        var out = "";
+        var lastIndex = 0;
+        var match;
+        while ((match = IYOU_FILE_SHARE_RE.exec(text)) !== null) {
+            var parsed = parseIyouFileShareUrl(match[0]);
+            if (!parsed) continue;
+            out += text.slice(lastIndex, match.index) + renderIyouFileCard(parsed);
+            lastIndex = match.index + match[0].length;
+        }
+        if (!lastIndex) return text;
+        return out + text.slice(lastIndex);
+    }
+
+    function formatEncryptedSize(bytes) {
+        var n = Math.max(0, Number(bytes) || 0);
+        if (n < 1024) return n + " B";
+        var units = ["KB", "MB", "GB", "TB"];
+        var i = -1;
+        do {
+            n /= 1024;
+            i++;
+        } while (n >= 1024 && i < units.length - 1);
+        return (n >= 10 ? n.toFixed(0) : n.toFixed(1)) + " " + units[i];
+    }
+
+    function normalizeStagedEncryptedFile(item) {
+        if (!item || typeof item !== "object") return null;
+        var parsed = parseIyouFileShareUrl(item.shareUrl);
+        if (!parsed) return null;
+        var rawType = String(item.payloadType || "FILE").trim().toUpperCase();
+        var payloadType = (rawType === "DIRECTORY" || rawType === "FOLDER" || rawType === "DIR") ? "DIRECTORY" : "FILE";
+        var rawSha = String(item.sha256 || "").trim().toLowerCase();
+        return {
+            sha256: /^[0-9a-f]{64}$/.test(rawSha) ? rawSha : parsed.sha256,
+            filename: String(item.filename || "").trim() || "encrypted-file",
+            payloadType: payloadType,
+            encryptedSizeBytes: Math.max(0, Number(item.encryptedSizeBytes) || 0),
+            shareUrl: parsed.href,
+            blossomUrl: String(item.blossomUrl || "").trim(),
+        };
+    }
+
+    function renderStagedEncryptedFileChip() {
+        var container = document.getElementById("staged-encrypted-file-chip");
+        if (!container) return;
+        container.innerHTML = "";
+        if (!stagedEncryptedFile) {
+            container.classList.add("hidden");
+            container.classList.remove("flex");
+            return;
+        }
+        container.classList.remove("hidden");
+        container.classList.add("flex");
+
+        var badge = document.createElement("span");
+        badge.className = "shrink-0 px-1.5 py-0.5 rounded-md bg-cyan-600/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 font-mono text-[10px] font-semibold uppercase";
+        badge.textContent = stagedEncryptedFile.payloadType;
+
+        var nameEl = document.createElement("span");
+        nameEl.className = "font-medium truncate max-w-[180px] sm:max-w-[260px]";
+        nameEl.textContent = stagedEncryptedFile.filename;
+        nameEl.title = stagedEncryptedFile.filename;
+
+        var sizeEl = document.createElement("span");
+        sizeEl.className = "shrink-0 text-[10px] font-mono text-slate-500 dark:text-slate-400";
+        sizeEl.textContent = formatEncryptedSize(stagedEncryptedFile.encryptedSizeBytes);
+
+        var removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.setAttribute("data-role", "remove-staged-encrypted-file");
+        removeBtn.setAttribute("aria-label", "Remove " + stagedEncryptedFile.filename);
+        removeBtn.title = "Remove attachment";
+        removeBtn.className = "shrink-0 ml-0.5 w-5 h-5 inline-flex items-center justify-center rounded-md text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition font-bold leading-none";
+        removeBtn.textContent = "\u00d7";
+        removeBtn.addEventListener("click", function (e) {
+            e.preventDefault();
+            clearStagedEncryptedFile();
+        });
+
+        container.appendChild(badge);
+        container.appendChild(nameEl);
+        container.appendChild(sizeEl);
+        container.appendChild(removeBtn);
+    }
+
+    function clearStagedEncryptedFile() {
+        stagedEncryptedFile = null;
+        renderStagedEncryptedFileChip();
+    }
+
+    function stageEncryptedFile(item) {
+        var normalized = normalizeStagedEncryptedFile(item);
+        if (!normalized) return null;
+        stagedEncryptedFile = normalized;
+        renderStagedEncryptedFileChip();
+        var composer = document.getElementById("postContent");
+        if (composer && typeof composer.focus === "function") composer.focus();
+        return normalized;
+    }
+
+    function ensureIyouFilePickerLoaded() {
+        if (window.IyouFilePicker && typeof window.IyouFilePicker.open === "function") {
+            return Promise.resolve(window.IyouFilePicker);
+        }
+        if (iyouFilePickerFallbackPromise) return iyouFilePickerFallbackPromise;
+        iyouFilePickerFallbackPromise = new Promise(function (resolve) {
+            var script = document.createElement("script");
+            script.src = "/static/js/file_picker_embed.js";
+            script.async = true;
+            script.onload = function () {
+                iyouFilePickerFallbackPromise = null;
+                resolve(window.IyouFilePicker && typeof window.IyouFilePicker.open === "function" ? window.IyouFilePicker : null);
+            };
+            script.onerror = function () {
+                iyouFilePickerFallbackPromise = null;
+                resolve(null);
+            };
+            document.head.appendChild(script);
+        });
+        return iyouFilePickerFallbackPromise;
+    }
+
+    function openEncryptedFilePicker() {
+        ensureIyouFilePickerLoaded().then(function (sdk) {
+            if (!sdk || typeof sdk.open !== "function") {
+                showToast("Encrypted file picker unavailable. Check iyou_file connectivity.", true);
+                return;
+            }
+            sdk.open({
+                baseUrl: getConfiguredIyouFileBaseUrl(),
+                theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
+                onSelect: function (item) {
+                    var staged = stageEncryptedFile(item);
+                    if (staged) {
+                        showToast("Staged encrypted " + (staged.payloadType === "DIRECTORY" ? "folder" : "file") + ": " + staged.filename);
+                    }
+                },
+            });
+        });
+    }
+
+    function bindIyouFileComposerTrigger() {
+        var btn = document.getElementById("btn-attach-encrypted-file");
+        if (!btn || btn.dataset.iyouFileBound === "1") return;
+        btn.dataset.iyouFileBound = "1";
+        btn.addEventListener("click", function (e) {
+            e.preventDefault();
+            openEncryptedFilePicker();
+        });
+    }
+
+    document.addEventListener("DOMContentLoaded", bindIyouFileComposerTrigger);
+    if (document.readyState === "complete" || document.readyState === "interactive") {
+        bindIyouFileComposerTrigger();
+    }
+
     // ---------- Post (Kind 1) ----------
 
     async function postToNostr() {
         var content = document.getElementById("postContent");
         var text = content ? content.value.trim() : "";
         var originalText = text;
-        if (!text && !attachedMedia && stagedMedia.length === 0) {
+        if (!text && !attachedMedia && stagedMedia.length === 0 && !stagedEncryptedFile) {
             showToast("Please enter some content or attach media to post.", true);
             return;
         }
@@ -534,6 +797,14 @@
             if (attachedMedia.hash) tags.push(["x", attachedMedia.hash]);
             if (attachedMedia.mimeType) tags.push(["m", attachedMedia.mimeType]);
             if (attachedMedia.size) tags.push(["size", String(attachedMedia.size)]);
+        }
+        if (stagedEncryptedFile && stagedEncryptedFile.shareUrl) {
+            // Zero-knowledge share URL (with its #<dek> fragment) belongs in the
+            // note body only: public Nostr tags must never carry the secret.
+            text = (text ? text + "\n\n" : "") + stagedEncryptedFile.shareUrl;
+            if (!tags.some(function (t) { return t[0] === "t" && t[1] === "iyou-file"; })) {
+                tags.push(["t", "iyou-file"]);
+            }
         }
         // Ecosystem tagging: every note authored in the composer is stamped with
         // the iyou client + network tag so circle feeds & indexes can attribute it.
@@ -795,6 +1066,7 @@
                 clearQuoteAttachment();
                 clearMediaAttachment();
                 clearComposerStagedMedia();
+                clearStagedEncryptedFile();
             });
         }
     }
@@ -1446,7 +1718,7 @@
                 '</div>';
         };
 
-        var contentAndMediaHtml = (displayContent ? clampedContent(escapeHtml(displayContent)) : (noteContent && (!mediaAttachments || !mediaAttachments.length) ? clampedContent(escapeHtml(noteContent)) : ''));
+        var contentAndMediaHtml = (displayContent ? clampedContent(decorateIyouFileCards(escapeHtml(displayContent))) : (noteContent && (!mediaAttachments || !mediaAttachments.length) ? clampedContent(decorateIyouFileCards(escapeHtml(noteContent))) : ''));
         contentAndMediaHtml += mediaHtml;
 
         var pollHtml = "";

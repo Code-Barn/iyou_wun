@@ -362,6 +362,10 @@ XMPP_PASSWORD = env.str("XMPP_PASSWORD", default="")
 # Sovereign Messenger Satellite Origin (iyou_chat Phase 3B)
 IYOU_CHAT_ORIGIN = env("IYOU_CHAT_ORIGIN", default="http://127.0.0.1:8017" if DEBUG else "https://chat.iyou.me")
 
+# Zero-Knowledge Encrypted File Transfer & Vault Picker (iyou_file).
+# The picker SDK is served from this origin; local dev runs on :8033.
+IYOU_FILE_BASE_URL = env.str("IYOU_FILE_BASE_URL", default="https://file.iyou.me")
+
 # Cross-Ecosystem Notification Orchestrator (iyou_noti) — Layer 1 Bell & Path A sync
 NOTI_BASE_URL = env.str("NOTI_BASE_URL", default="https://noti.iyou.me")
 NOTI_PUBLIC_URL = env.str("NOTI_PUBLIC_URL", default=NOTI_BASE_URL)

@@ -24,6 +24,7 @@
       // sovereign (did:key) sessions keep the local iyou_home bridge path.
       window.USER_ACCOUNT_TIER = "{{ user_account_tier|default:''|escapejs }}";
       window.USER_DID = "{{ user_did|default:''|escapejs }}";
+      window.IYOU_FILE_BASE_URL = "{{ IYOU_FILE_BASE_URL|default:'https://file.iyou.me'|escapejs }}";
       window.PENDING_SOVEREIGN_MIGRATION = null;
     </script>
     {% if request.session.pending_sovereign_graph_migration %}
@@ -143,7 +144,14 @@
     <script src="{% static 'js/theme.js' %}"></script>
     <script src="{% static 'js/contact_manager.js' %}"></script>
     <script src="{% static 'js/wot_gate.js' %}"></script>
-    
+    <!-- iyou_file picker SDK: remote first, vendored local copy as offline fallback -->
+    <script
+      src="{{ IYOU_FILE_BASE_URL|default:'https://file.iyou.me' }}/static/js/file_picker_embed.js"
+      data-fallback-src="{% static 'js/file_picker_embed.js' %}"
+      defer
+      onerror="(function(el){if(window.IyouFilePicker)return;var s=document.createElement('script');s.src=el.getAttribute('data-fallback-src');document.head.appendChild(s);})(this);"
+    ></script>
+
     <!-- Page-Specific Extensions -->
     {% block extra_js %}{% endblock %}
     <script>

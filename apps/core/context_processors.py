@@ -53,6 +53,10 @@ def satellite_urls(request):
             "http://127.0.0.1:8017" if getattr(settings, "DEBUG", False) else "https://chat.iyou.me",
         ),
         "iyou_link_base_url": getattr(settings, "IYOU_LINK_BASE_URL", "https://link.iyou.me").rstrip("/"),
+        # Zero-Knowledge Encrypted File Transfer & Vault Picker (iyou_file).
+        "IYOU_FILE_BASE_URL": str(
+            getattr(settings, "IYOU_FILE_BASE_URL", "https://file.iyou.me") or "https://file.iyou.me"
+        ).rstrip("/"),
     }
 
 
