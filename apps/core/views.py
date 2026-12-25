@@ -4669,8 +4669,29 @@ class GalleryView(TemplateView):
         context["user_did"] = self.request.user.username if self.request.user.is_authenticated else ""
 
         filter_pubkey = self.request.GET.get("pubkey")
-        media_type = self.request.GET.get("type", "all")
+        media_type = (self.request.GET.get("type", "all") or "all").strip().lower()
         until = self.request.GET.get("until")
+
+        # Persistent iyou_snap vertical Shorts are hydrated client-side from
+        # IYOU_SNAP_BASE_URL/api/v1/snaps/?mode=short — skip blocking relay I/O.
+        if media_type == "shorts":
+            context["notes"] = []
+            context["media_items"] = []
+            context["image_items"] = []
+            context["video_items"] = []
+            context["audio_items"] = []
+            context["images"] = []
+            context["videos"] = []
+            context["other_items"] = []
+            context["og_image"] = og_fallback_image(self.request)
+            context["filter_pubkey"] = filter_pubkey
+            context["selected_type"] = "shorts"
+            context["active_type"] = "shorts"
+            context["oldest_timestamp"] = ""
+            context["has_more"] = False
+            context["counts"] = {"all": 0, "images": 0, "videos": 0, "audio": 0}
+            return context
+
         authors = [filter_pubkey] if filter_pubkey else None
         # Global gallery reserves the WAN settle window so images/videos from
         # public relays actually land in the decks instead of being cut off by

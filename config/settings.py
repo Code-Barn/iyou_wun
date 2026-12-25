@@ -366,6 +366,10 @@ IYOU_CHAT_ORIGIN = env("IYOU_CHAT_ORIGIN", default="http://127.0.0.1:8017" if DE
 # The picker SDK is served from this origin; local dev runs on :8033.
 IYOU_FILE_BASE_URL = env.str("IYOU_FILE_BASE_URL", default="https://file.iyou.me")
 
+# Sovereign Ephemeral Stories & Vertical Shorts (iyou_snap).
+# Local dev server runs on :8034; production default is https://snap.iyou.me.
+IYOU_SNAP_BASE_URL = env.str("IYOU_SNAP_BASE_URL", default="https://snap.iyou.me")
+
 # Cross-Ecosystem Notification Orchestrator (iyou_noti) — Layer 1 Bell & Path A sync
 NOTI_BASE_URL = env.str("NOTI_BASE_URL", default="https://noti.iyou.me")
 NOTI_PUBLIC_URL = env.str("NOTI_PUBLIC_URL", default=NOTI_BASE_URL)

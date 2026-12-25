@@ -25,6 +25,7 @@
       window.USER_ACCOUNT_TIER = "{{ user_account_tier|default:''|escapejs }}";
       window.USER_DID = "{{ user_did|default:''|escapejs }}";
       window.IYOU_FILE_BASE_URL = "{{ IYOU_FILE_BASE_URL|default:'https://file.iyou.me'|escapejs }}";
+      window.IYOU_SNAP_BASE_URL = "{{ IYOU_SNAP_BASE_URL|default:'https://snap.iyou.me'|escapejs }}";
       window.PENDING_SOVEREIGN_MIGRATION = null;
     </script>
     {% if request.session.pending_sovereign_graph_migration %}
@@ -151,6 +152,14 @@
       defer
       onerror="(function(el){if(window.IyouFilePicker)return;var s=document.createElement('script');s.src=el.getAttribute('data-fallback-src');document.head.appendChild(s);})(this);"
     ></script>
+    <!-- iyou_snap story viewer web component: remote first, vendored local copy as offline fallback -->
+    <script
+      src="{{ IYOU_SNAP_BASE_URL|default:'https://snap.iyou.me' }}/static/js/iyou-story-viewer.js"
+      data-fallback-src="{% static 'js/iyou-story-viewer.js' %}"
+      defer
+      onerror="(function(el){if(window.customElements&&window.customElements.get('iyou-story-viewer'))return;var s=document.createElement('script');s.src=el.getAttribute('data-fallback-src');document.head.appendChild(s);})(this);"
+    ></script>
+    <script src="{% static 'js/story_rings.js' %}" defer></script>
 
     <!-- Page-Specific Extensions -->
     {% block extra_js %}{% endblock %}
@@ -170,7 +179,8 @@
         is_dependent: {{ is_dependent|yesno:"true,false" }},
         bracket: "{{ dependent_bracket|default:'ADULT' }}",
         wot_distance_limit: {{ wot_distance_limit_json|default:"Infinity" }},
-        parent_did: "{{ parent_did|default:''|escapejs }}"
+        parent_did: "{{ parent_did|default:''|escapejs }}",
+        approved_contacts: {{ approved_contacts_json|default:"[]"|safe }}
       };
     </script>
     <script src="{% static 'js/notification_bell.js' %}" defer></script>
@@ -210,6 +220,50 @@
     {% include "includes/_live_audio_tray.html" %}
     <script src="{% static 'js/live_audio_player.js' %}"></script>
 
+    <!-- iyou_snap Shadow DOM Story Viewer (z-index 10050; coordinates with drawers & Layer 0) -->
+    <iyou-story-viewer
+      id="wun-story-viewer"
+      api-base="{{ IYOU_SNAP_BASE_URL|default:'https://snap.iyou.me' }}"
+      data-api-base="{{ IYOU_SNAP_BASE_URL|default:'https://snap.iyou.me' }}"
+      chat-url="{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}"
+      data-chat-url="{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}"
+    ></iyou-story-viewer>
+    <script>
+      window.addEventListener('iyou:story:reply', function (event) {
+        var detail = (event && event.detail) || {};
+        var viewer = document.getElementById('wun-story-viewer');
+        if (event && typeof event.preventDefault === 'function') {
+          event.preventDefault();
+        }
+        if (viewer && typeof viewer.close === 'function') {
+          viewer.close();
+        }
+        if (window.IS_AUTHENTICATED && typeof window.openDockedChat === 'function') {
+          var peer = detail.authorPubkey || detail.authorDid || '';
+          if (!peer) return;
+          var replyOpts = {
+            storyReply: detail.snapId || '',
+            text: detail.replyText || ''
+          };
+          if (window.IyouChatDock && typeof window.IyouChatDock.openPeer === 'function') {
+            try {
+              window.IyouChatDock.openPeer(peer, replyOpts);
+              return;
+            } catch (_e) {
+              /* fall through to openDockedChat */
+            }
+          }
+          window.openDockedChat(peer, detail.authorName || '', detail.authorAvatar || '', replyOpts);
+        } else {
+          if (typeof window.showToast === 'function') {
+            window.showToast('Sign in to reply in iyou_chat', 'info');
+          } else {
+            window.location.href = "{% url 'oidc_authentication_init' %}";
+          }
+        }
+      });
+    </script>
+
     {% if user.is_authenticated %}
       <!-- iyou_chat Sovereign Dock Integration -->
       <script 
@@ -220,12 +274,19 @@
         defer>
       </script>
       <script>
-        window.openDockedChat = function(peer, name, avatar) {
-          if (window.IyouChatDock) {
-            window.IyouChatDock.openPeer(peer);
+        window.openDockedChat = function(peer, name, avatar, opts) {
+          if (window.IyouChatDock && typeof window.IyouChatDock.openPeer === 'function') {
+            if (opts && typeof opts === 'object') {
+              window.IyouChatDock.openPeer(peer, opts);
+            } else {
+              window.IyouChatDock.openPeer(peer);
+            }
           } else {
             const chatOrigin = "{% if IYOU_CHAT_ORIGIN %}{{ IYOU_CHAT_ORIGIN }}{% elif request.is_secure %}https://chat.iyou.me{% else %}http://127.0.0.1:8017{% endif %}";
-            window.open(chatOrigin + "/?peer=" + encodeURIComponent(peer), "_blank");
+            var qs = "?peer=" + encodeURIComponent(peer);
+            if (opts && opts.storyReply) qs += "&story_reply=" + encodeURIComponent(opts.storyReply);
+            if (opts && opts.text) qs += "&text=" + encodeURIComponent(opts.text);
+            window.open(chatOrigin + "/" + qs, "_blank");
           }
         };
 

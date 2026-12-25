@@ -57,6 +57,10 @@ def satellite_urls(request):
         "IYOU_FILE_BASE_URL": str(
             getattr(settings, "IYOU_FILE_BASE_URL", "https://file.iyou.me") or "https://file.iyou.me"
         ).rstrip("/"),
+        # Sovereign Ephemeral Stories & Vertical Shorts (iyou_snap).
+        "IYOU_SNAP_BASE_URL": str(
+            getattr(settings, "IYOU_SNAP_BASE_URL", "https://snap.iyou.me") or "https://snap.iyou.me"
+        ).rstrip("/"),
     }
 
 
@@ -86,6 +90,7 @@ def user_identity(request):
         context["is_custodial"] = False
         context["enclave_profile_slug"] = ""
         context["enclave_protocol_identifiers"] = []
+        context["approved_contacts_json"] = "[]"
         return context
     from .identity import (
         apply_link_profile_to_user,
@@ -294,6 +299,7 @@ def user_identity(request):
         wot_distance_limit=limit,
         wot_distance_limit_json=limit_json,
         parent_did=dep_ctx.get("parent_did") or "",
+        approved_contacts_json=json.dumps(dep_ctx.get("approved_contacts") or []),
         ecosystem_pubkeys_json=ecosystem_pubkeys_json,
     )
     return context

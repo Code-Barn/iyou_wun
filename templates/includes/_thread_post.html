@@ -14,7 +14,9 @@
   <div class="absolute left-5 top-11 bottom-0 w-0.5 bg-slate-200 dark:bg-slate-800 -translate-x-1/2 z-0" aria-hidden="true"></div>
   {% endif %}
   <!-- Author Avatar -->
-  <div class="relative z-10 shrink-0">
+  <div class="relative z-10 shrink-0"
+       data-story-author-did="{{ note.author_did|default:'' }}"
+       data-story-author-pubkey="{{ note.pubkey|default:'' }}">
     {% if note.author_avatar %}
     <a href="{% if note.author_url %}{{ note.author_url }}{% else %}{% url 'profile' npub=note.npub %}{% endif %}">
       <img src="{{ note.author_avatar }}" alt="{{ note.author_name }}"

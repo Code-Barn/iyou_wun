@@ -80,6 +80,10 @@ html, body {
   aspect-ratio: 16 / 9;
 }
 
+.aspect-portrait {
+  aspect-ratio: 9 / 16;
+}
+
 .plyr-video-container.aspect-portrait {
   aspect-ratio: 9 / 16;
   max-height: 540px;

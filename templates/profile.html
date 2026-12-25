@@ -38,7 +38,10 @@
       <div class="relative flex items-start justify-between">
         
         <!-- Overlapping Circular Avatar (Independent -mt pull) -->
-        <div class="relative shrink-0 -mt-16 sm:-mt-20 z-20">
+        <div class="relative shrink-0 -mt-16 sm:-mt-20 z-20"
+             data-story-author-did="{{ profile_did|default:'' }}"
+             data-story-author-pubkey="{{ profile_pubkey_hex|default:'' }}"
+             data-story-avatar-surface="profile">
           {% if profile.picture %}
           <img src="{{ profile.picture }}" alt="{{ profile.name }}" 
                onerror="this.onerror=null;this.src='{% static 'img/mesh_avatar_default.svg' %}';"

@@ -1,0 +1,32 @@
+{% load static %}
+<!-- iyou_snap Horizontal Story Ring Tray (hidden until hydrated; strictly fail-open) -->
+<section
+  id="story-ring-tray"
+  data-snap-base="{{ IYOU_SNAP_BASE_URL|default:'https://snap.iyou.me' }}"
+  aria-label="Active Stories"
+  class="hidden bg-white dark:bg-slate-900 rounded-xl p-3 border border-slate-200 dark:border-slate-800 shadow-sm"
+>
+  <div class="flex items-center justify-between gap-2 mb-2.5">
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="w-2 h-2 rounded-full bg-yellow-400 shrink-0" aria-hidden="true"></span>
+      <h2 class="text-xs font-mono font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 truncate">
+        Stories
+      </h2>
+      <span id="story-ring-count" class="text-[10px] font-mono text-slate-400"></span>
+    </div>
+    <a
+      id="story-ring-new-snap-link"
+      href="{{ IYOU_SNAP_BASE_URL|default:'https://snap.iyou.me' }}/"
+      target="_blank"
+      rel="noopener noreferrer"
+      class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-yellow-400/15 hover:bg-yellow-400/25 border border-yellow-400/40 text-yellow-700 dark:text-yellow-300 font-mono text-[11px] font-semibold transition shrink-0"
+    >
+      + New Snap
+    </a>
+  </div>
+  <div
+    id="story-ring-list"
+    class="flex items-start gap-3 overflow-x-auto no-scrollbar py-1 px-0.5"
+    role="list"
+  ></div>
+</section>

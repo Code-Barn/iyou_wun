@@ -1580,6 +1580,7 @@
         }
         var noteId = note.id || "";
         var pubkey = note.pubkey || note.pubkey_hex || "";
+        var authorDid = note.author_did || "";
         var authorHandle = note.author_handle || note.handle || "";
 
         // Routing identifier and display label are deliberately separate values.
@@ -1876,7 +1877,7 @@
             (' data-poll-id="' + escapeAttr(noteId) + '" data-poll-pubkey="' + escapeAttr(pubkey) + '" data-poll-dtag="' + escapeAttr(note.poll_d_tag || '') + '"') : '';
 
         return '<div class="flex items-start gap-3.5 sm:gap-4 relative group" data-note-card-id="' + escapeAttr(noteId) + '"' + pollCardAttrs + ' data-lang="' + escapeAttr(note.lang || 'en') + '">' +
-            '<div class="flex-shrink-0"><a href="' + escapeAttr(authorUrl) + '">' + avatarHtml + '</a></div>' +
+            '<div class="relative z-10 flex-shrink-0" data-story-author-did="' + escapeAttr(authorDid) + '" data-story-author-pubkey="' + escapeAttr(pubkey) + '"><a href="' + escapeAttr(authorUrl) + '">' + avatarHtml + '</a></div>' +
             '<div class="flex-1 min-w-0">' +
             '<div class="flex items-center justify-between gap-2 mb-1.5">' +
             '<div class="flex items-center gap-2 flex-wrap min-w-0">' +
@@ -2314,6 +2315,12 @@
             }
             checkAndApplyClamping(wrapper);
             hydrateLocalTimestamps(wrapper);
+            if (window.iyouStoryRings && typeof window.iyouStoryRings.decorateAvatars === "function") {
+                window.iyouStoryRings.decorateAvatars(wrapper);
+            }
+            try {
+                window.dispatchEvent(new CustomEvent("wun:feedRendered", { detail: { container: wrapper } }));
+            } catch (_e) {}
 
             // Hide canonical empty state and remove legacy circle-empty-state
             var feedEmptyState = document.getElementById("feed-empty-state");

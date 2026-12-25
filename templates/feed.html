@@ -274,6 +274,11 @@
           </button>
         </div>
 
+        {% if not is_explore %}
+        <!-- iyou_snap Story Ring Tray (fail-open; hidden when empty/offline) -->
+        {% include "includes/_story_ring_tray.html" %}
+        {% endif %}
+
         <!-- Top Post Composer -->
         {% include "includes/_post_composer.html" %}
 
