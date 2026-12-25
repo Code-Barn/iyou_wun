@@ -295,7 +295,7 @@
       const host = window.location.hostname.toLowerCase();
       const match = host.match(/^([a-z0-9-]+(?:\.[a-z0-9-]+)*)\.(?:[a-z0-9_-]+)\.iyou\.me$/);
       let activeScope = match ? match[1] : '';
-      const reserved = ['api', 'admin', 'ws', 'relay', 'localhost', '127.0.0.1', 'auth', 'media', 'static', 'blossom'];
+      const reserved = ['api', 'admin', 'ws', 'relay', 'localhost', '127.0.0.1', 'auth', 'media', 'static', 'blossom', 'cdn'];
       if (reserved.includes(activeScope)) activeScope = '';
 
       const currentPath = window.location.pathname + window.location.search;
