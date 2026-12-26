@@ -16,6 +16,7 @@
 from django.urls import path, re_path
 from django.views.generic.base import RedirectView
 from . import views
+from .persona_switch import persona_switch_urlpatterns
 from .views_admin import moderation_console
 
 urlpatterns = [
@@ -55,7 +56,6 @@ urlpatterns = [
     path('api/config/', views.node_config, name='node_config'),
     path('api/backup/export/', views.api_backup_export, name='api_backup_export'),
     path('api/backup/import/', views.api_backup_import, name='api_backup_import'),
-    path('api/auth/persona-switch/', views.api_persona_switch, name='api_persona_switch'),
     path('api/auth/sync-keys/', views.api_sync_keys, name='api_sync_keys'),
     path('api/account/graduation-ack/', views.api_graduation_ack, name='api_graduation_ack'),
     path('api/notes/publish/', views.api_publish_note, name='api_publish_note'),
@@ -76,4 +76,6 @@ urlpatterns += [
     re_path(r"^api/deck/items/(?P<pk>\d+)/?$", views.api_deck_item_detail, name="api_deck_item_detail"),
     path("api/deck/reorder", views.api_deck_reorder, name="api_deck_reorder"),
 ]
+
+urlpatterns += persona_switch_urlpatterns(on_persona_switched=views._ensure_wun_link_deck)
 

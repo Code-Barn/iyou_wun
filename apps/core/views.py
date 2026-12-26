@@ -30,7 +30,7 @@ from datetime import datetime
 
 import bech32
 from django.conf import settings
-from django.contrib.auth import get_user_model, login
+from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.cache import cache
@@ -210,114 +210,40 @@ def api_backup_import(request):
     )
 
 
-@csrf_exempt
-def api_persona_switch(request):
-    """Re-anchor the active browser session to a different sovereign persona DID.
+def _ensure_wun_link_deck(request, target_user, payload):
+    """Provision an isolated ``UserLinkDeck`` when a sovereign persona switches DID.
 
-    Each DID gets an isolated ``UserLinkDeck``; the Django session is re-logged
-    into the requested persona so subsequent requests (and the header identity
-    chain) render against that sovereign key.
+    Invoked by ``apps.core.persona_switch`` strictly *after* Ed25519 challenge-
+    response verification, session flush, and ``login(request, target_user)``.
     """
-    if request.method != "POST":
-        return JsonResponse({"error": "Method not allowed"}, status=405)
-
-    if not request.user.is_authenticated:
-        return JsonResponse(
-            {"error": "Authentication required (or a valid challenge signature from the DID)"},
-            status=401,
-        )
-
-    try:
-        payload = json.loads(request.body) if request.body else {}
-    except (json.JSONDecodeError, TypeError):
-        payload = request.POST.dict()
-
-    did = str(payload.get("did") or "").strip()
-    persona_name = str(payload.get("persona_name") or "")[:80]
-    try:
-        level = int(payload.get("level") or 1)
-    except (TypeError, ValueError):
-        level = 1
-    if level < 1:
-        level = 1
-
-    if not did or not did.startswith("did:"):
-        return JsonResponse({"error": "Invalid or missing did"}, status=400)
-
-    target_did = did
-
-    is_manual = bool(payload.get("manual_switch") is True or str(payload.get("manual_switch")).lower() == "true")
-    if request.session.get("active_persona_level", 1) == 1 and not is_manual and request.user.username != target_did:
-        deck = UserLinkDeck.objects.filter(user=request.user).first()
-        pubkey = _resolve_deck_pubkey(deck) if deck else None
-        return JsonResponse({
-            "status": "locked_l1",
-            "preserved": True,
-            "success": True,
-            "active_did": request.user.username,
-            "did": request.user.username,
-            "reanchored": False,
-            "level": 1,
-            "active_persona_level": 1,
-            "handle": deck.handle if deck else None,
-            "nostr_pubkey_hex": pubkey,
-        }, status=200)
-
-    if request.user.is_authenticated and request.user.username == target_did:
-        # Already authenticated as this persona; update session metadata without cycling session ID
-        request.session["active_persona_name"] = persona_name
-        request.session["active_persona_level"] = level
-        request.session.modified = True
-        deck = UserLinkDeck.objects.filter(user=request.user).first()
-        return JsonResponse({
-            "success": True,
-            "reanchored": False,
-            "active_did": target_did,
-            "did": target_did,
-            "persona_name": persona_name,
-            "level": level,
-            "handle": deck.handle if deck else "",
-        })
-
-    target_user, created = UserModel.objects.get_or_create(username=did)
-    if created:
-        target_user.set_unusable_password()
-        target_user.save()
-
-    if hasattr(target_user, "account_tier"):
-        target_user.account_tier = "sovereign"
-        target_user.save(update_fields=["account_tier"])
+    did = str(getattr(target_user, "username", "") or "").strip()
+    persona_name = str((payload or {}).get("persona_name") or "")[:80]
 
     deck = UserLinkDeck.objects.filter(user=target_user).first()
     if deck is None:
-        base = re.sub(r"[^a-z0-9_-]", "", re.sub(r"\s+", "_", persona_name).lower()).strip("_-")
-        if len(base) < 3:
-            base = "persona"
-        digest = hashlib.sha1(did.encode("utf-8")).hexdigest()[:8]
-        try:
-            deck = claim_handle(target_user, f"{base[:20]}_{digest}")
-        except Exception:
-            deck = UserLinkDeck.objects.filter(user=target_user).first()
-            if deck is None:
-                deck, _ = UserLinkDeck.objects.get_or_create(
-                    user=target_user,
-                    defaults={"handle": f"{base[:20]}_{digest}"[:32]},
-                )
+        hydrated_handle = str(request.session.get("user_handle") or "").lstrip("@").strip()
+        if hydrated_handle:
+            try:
+                deck = claim_handle(target_user, hydrated_handle)
+            except Exception:
+                deck = UserLinkDeck.objects.filter(user=target_user).first()
+        if deck is None:
+            base = re.sub(r"[^a-z0-9_-]", "", re.sub(r"\s+", "_", persona_name).lower()).strip("_-")
+            if len(base) < 3:
+                base = "persona"
+            digest = hashlib.sha1(did.encode("utf-8")).hexdigest()[:8]
+            fallback_handle = f"{base[:20]}_{digest}"[:32]
+            try:
+                deck = claim_handle(target_user, fallback_handle)
+            except Exception:
+                deck = UserLinkDeck.objects.filter(user=target_user).first()
+                if deck is None:
+                    deck, _ = UserLinkDeck.objects.get_or_create(
+                        user=target_user,
+                        defaults={"handle": fallback_handle},
+                    )
 
-    login(request, target_user, backend="django.contrib.auth.backends.ModelBackend")
-    request.session["active_persona_name"] = persona_name
-    request.session["active_persona_level"] = level
-    request.session.modified = True
-
-    return JsonResponse({
-        "success": True,
-        "reanchored": True,
-        "active_did": target_did,
-        "did": did,
-        "persona_name": persona_name,
-        "level": level,
-        "handle": deck.handle if deck else "",
-    })
+    return {"handle": deck.handle if deck else ""}
 
 
 @csrf_exempt
@@ -4600,6 +4526,7 @@ def fetch_notifications(user_pubkey, relay_urls=None, categories=None):
     return items, counts
 
 
+@method_decorator(ensure_csrf_cookie, name="dispatch")
 class NotificationsView(LoginRequiredMixin, TemplateView):
     template_name = "notifications.html"
 
@@ -4835,6 +4762,7 @@ def api_bookmark_ids(request):
     return JsonResponse({"status": "ok", "ids": ids})
 
 
+@method_decorator(ensure_csrf_cookie, name="dispatch")
 class BookmarksView(LoginRequiredMixin, TemplateView):
     """Sovereign Bookmarks: hydrates the user's bookmarked note ids from relays
     through the three-column shell."""

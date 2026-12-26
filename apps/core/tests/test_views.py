@@ -590,12 +590,15 @@ class DashboardProfileTest(TestCase):
         pk = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
         user = User.objects.create_user(username=f"did:iyou:0x{pk}")
         self.client.force_login(user)
+        session = self.client.session
+        session["account_tier"] = "sovereign"
+        session.save()
         with patch("apps.core.views.relay_req", return_value={}):
             response = self.client.get(reverse("feed"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'id="persona-list-container"')
         self.assertContains(response, 'id="persona-bridge-status"')
-        self.assertContains(response, "Querying local vault personas...")
+        self.assertContains(response, "Connecting to iyou_home…")
 
     def test_nav_renders_mobile_health_indicator(self):
         with patch("apps.core.views.relay_req", return_value={}):
@@ -918,24 +921,100 @@ class PersonaSessionSwitchTest(TestCase):
         self.client.force_login(user)
         return user
 
+    @staticmethod
+    def _generate_ed25519_did():
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+        alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        priv = Ed25519PrivateKey.generate()
+        pub_bytes = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        payload = b"\xed\x01" + pub_bytes
+        num = int.from_bytes(payload, "big")
+        chars = []
+        while num > 0:
+            num, rem = divmod(num, 58)
+            chars.append(alphabet[rem])
+        for b in payload:
+            if b == 0:
+                chars.append("1")
+            else:
+                break
+        return priv, "did:key:z" + "".join(reversed(chars))
+
+    @staticmethod
+    def _sign_vp(priv, holder_did, challenge):
+        vp_body = {
+            "@context": ["https://www.w3.org/2018/credentials/v1"],
+            "type": ["VerifiablePresentation"],
+            "holder": holder_did,
+            "challenge": challenge,
+            "verifiableCredential": [],
+        }
+        canonical = json.dumps(vp_body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        sig_hex = priv.sign(canonical).hex()
+        return {
+            **vp_body,
+            "proof": {
+                "type": "Ed25519Signature2020",
+                "proofValue": sig_hex,
+            },
+        }
+
+    def _perform_signed_persona_switch(self, client, priv, target_did, *, persona_name="", level=2):
+        ch_resp = client.post(
+            reverse("api_persona_switch_challenge"),
+            data=json.dumps({"target_did": target_did, "level": level}),
+            content_type="application/json",
+        )
+        self.assertEqual(ch_resp.status_code, 200, ch_resp.content)
+        nonce = ch_resp.json()["challenge"]
+        vp = self._sign_vp(priv, target_did, nonce)
+        with patch("apps.core.persona_switch._hydrate_profile_from_link", return_value={}):
+            return client.post(
+                reverse("api_persona_switch"),
+                data=json.dumps({
+                    "target_did": target_did,
+                    "did": target_did,
+                    "level": level,
+                    "persona_name": persona_name,
+                    "challenge": nonce,
+                    "vp": vp,
+                }),
+                content_type="application/json",
+            )
+
     def test_api_persona_switch_updates_session_user(self):
-        did1 = f"did:iyou:0x{self.ANCHOR_PK}"
-        did2 = "did:key:z6Mkpersonaswtest22"
+        priv1, did1 = self._generate_ed25519_did()
+        priv2, did2 = self._generate_ed25519_did()
         user1 = self._login(did1)
         UserLinkDeck.objects.create(user=user1, handle="alice_sov", display_name="Alice Sovereign")
 
-        response = self.client.post(
-            reverse("api_persona_switch"),
-            data=json.dumps({"did": did2, "persona_name": "Burner Runner", "level": 2, "manual_switch": True}),
-            content_type="application/json",
+        # Seed stale session keys that MUST be flushed on switch
+        session = self.client.session
+        session["stale_secret_key"] = "must_not_survive"
+        session["noti_bell_token"] = "stale_bell_tok"
+        session["dependent_bracket"] = "U14"
+        session.save()
+        old_session_key = self.client.session.session_key
+
+        response = self._perform_signed_persona_switch(
+            self.client, priv2, did2, persona_name="Burner Runner", level=2
         )
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertTrue(data["success"])
+        self.assertTrue(data["reanchored"])
         self.assertEqual(data["did"], did2)
         self.assertEqual(data["persona_name"], "Burner Runner")
         self.assertEqual(data["level"], 2)
         self.assertTrue(data["handle"])
+
+        # Session was flushed: stale keys are gone and session key rotated.
+        self.assertNotEqual(self.client.session.session_key, old_session_key)
+        self.assertNotIn("stale_secret_key", self.client.session)
+        self.assertNotIn("noti_bell_token", self.client.session)
+        self.assertNotIn("dependent_bracket", self.client.session)
 
         # The new DID is provisioned with its own isolated link deck.
         switched = User.objects.get(username=did2)
@@ -949,11 +1028,9 @@ class PersonaSessionSwitchTest(TestCase):
         self.assertContains(dash, did2)
         self.assertNotContains(dash, did1)
 
-        # Switching back restores the original deck untouched (per-DID isolation).
-        resp_back = self.client.post(
-            reverse("api_persona_switch"),
-            data=json.dumps({"did": did1, "persona_name": "", "level": 1, "manual_switch": True}),
-            content_type="application/json",
+        # Switching back with a signed proof restores the original deck untouched.
+        resp_back = self._perform_signed_persona_switch(
+            self.client, priv1, did1, persona_name="", level=1
         )
         self.assertEqual(resp_back.status_code, 200)
         self.assertTrue(resp_back.json()["success"])
@@ -964,8 +1041,8 @@ class PersonaSessionSwitchTest(TestCase):
         """Switching from L1 user with populated deck to L2 DID renders L2 DID with zero L1 field leakage."""
         from apps.core.models import UserLinkItem
 
-        did_l1 = "did:key:z6Mkl1populateduser001"
-        did_l2 = "did:key:z6Mkl2burnerdid002"
+        _priv1, did_l1 = self._generate_ed25519_did()
+        priv2, did_l2 = self._generate_ed25519_did()
         user_l1 = User.objects.create_user(username=did_l1)
         deck_l1 = UserLinkDeck.objects.create(
             user=user_l1,
@@ -993,16 +1070,9 @@ class PersonaSessionSwitchTest(TestCase):
         self.assertContains(dash_l1, "Original sovereign headline and bio")
         self.assertContains(dash_l1, "l1_handle")
 
-        # Manually switch to L2 DID
-        switch_resp = self.client.post(
-            reverse("api_persona_switch"),
-            data=json.dumps({
-                "did": did_l2,
-                "persona_name": "Burner Persona",
-                "level": 2,
-                "manual_switch": True,
-            }),
-            content_type="application/json",
+        # Signed switch to L2 DID
+        switch_resp = self._perform_signed_persona_switch(
+            self.client, priv2, did_l2, persona_name="Burner Persona", level=2
         )
         self.assertEqual(switch_resp.status_code, 200)
         data = switch_resp.json()
@@ -1033,48 +1103,94 @@ class PersonaSessionSwitchTest(TestCase):
         self.assertEqual(user_l2.link_items.count(), 0)
         self.assertNotEqual(deck_l2.handle, deck_l1.handle)
 
-    def test_api_persona_switch_preserves_l1_session_when_not_manual(self):
-        did1 = f"did:iyou:0x{self.ANCHOR_PK}"
-        did2 = "did:key:z6Mkpersonaswtest22"
-        user1 = self._login(did1)
-        UserLinkDeck.objects.create(user=user1, handle="alice_l1", display_name="Alice L1")
+    def test_api_persona_switch_prevents_admin_bleed_and_rejects_forgeries(self):
+        """Admin flags on L1 must never bleed into L2, and unsigned/forged/replayed proofs fail with 403."""
+        _priv_admin, did_admin = self._generate_ed25519_did()
+        priv_l2, did_l2 = self._generate_ed25519_did()
+        priv_wrong, _did_wrong = self._generate_ed25519_did()
 
-        # Call persona-switch WITHOUT manual_switch flag on an L1 session
-        response = self.client.post(
+        admin_user = User.objects.create_user(username=did_admin, is_staff=True, is_superuser=True)
+        self.client.force_login(admin_user)
+
+        # 1. Unsigned direct POST without a challenge fails closed with 403
+        unsigned_resp = self.client.post(
             reverse("api_persona_switch"),
-            data=json.dumps({"did": did2, "persona_name": "Burner Runner", "level": 2}),
+            data=json.dumps({"target_did": did_l2, "did": did_l2, "level": 2}),
             content_type="application/json",
         )
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertTrue(data["success"])
-        self.assertFalse(data["reanchored"])
-        self.assertEqual(data["did"], did1)
-        self.assertEqual(data["level"], 1)
+        self.assertEqual(unsigned_resp.status_code, 403)
+        self.assertEqual(unsigned_resp.json()["error"], "missing_challenge")
+
+        # 2. Forged signature (signed by wrong Ed25519 key) fails closed with 403 and consumes nonce
+        ch = self.client.post(
+            reverse("api_persona_switch_challenge"),
+            data=json.dumps({"target_did": did_l2, "level": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(ch.status_code, 200)
+        nonce = ch.json()["challenge"]
+        forged_vp = self._sign_vp(priv_wrong, did_l2, nonce)
+        forged_resp = self.client.post(
+            reverse("api_persona_switch"),
+            data=json.dumps({"target_did": did_l2, "challenge": nonce, "vp": forged_vp, "level": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(forged_resp.status_code, 403)
+        self.assertEqual(forged_resp.json()["error"], "invalid_signature")
+
+        # 3. Replaying the consumed nonce with the real key also fails with 403 (single-use)
+        real_vp = self._sign_vp(priv_l2, did_l2, nonce)
+        replay_resp = self.client.post(
+            reverse("api_persona_switch"),
+            data=json.dumps({"target_did": did_l2, "challenge": nonce, "vp": real_vp, "level": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(replay_resp.status_code, 403)
+        self.assertEqual(replay_resp.json()["error"], "missing_challenge")
+
+        # 4. Valid signed switch from ADMIN_DID to L2 burner strips staff/superuser posture on L2
+        with override_settings(ADMIN_DID=did_admin):
+            ok_resp = self._perform_signed_persona_switch(
+                self.client, priv_l2, did_l2, persona_name="Burner", level=2
+            )
+        self.assertEqual(ok_resp.status_code, 200)
+        l2_user = User.objects.get(username=did_l2)
+        self.assertFalse(l2_user.is_staff)
+        self.assertFalse(l2_user.is_superuser)
 
     def test_api_persona_switch_gates_method_and_did(self):
-        self._login(f"did:iyou:0x{self.ANCHOR_PK}")
+        _priv, did1 = self._generate_ed25519_did()
+        self._login(did1)
 
-        # GET is not allowed.
+        # GET is not allowed on challenge or switch.
         get_resp = self.client.get(reverse("api_persona_switch"))
         self.assertEqual(get_resp.status_code, 405)
+        get_ch = self.client.get(reverse("api_persona_switch_challenge"))
+        self.assertEqual(get_ch.status_code, 405)
 
-        # Malformed / non-DID targets are rejected.
+        # Malformed / non-did:key targets and Level 0 are rejected with 403.
         bad_resp = self.client.post(
-            reverse("api_persona_switch"),
-            data=json.dumps({"did": "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"}),
+            reverse("api_persona_switch_challenge"),
+            data=json.dumps({"target_did": "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"}),
             content_type="application/json",
         )
-        self.assertEqual(bad_resp.status_code, 400)
+        self.assertEqual(bad_resp.status_code, 403)
 
-        # Anonymous callers are rejected without a challenge signature.
+        l0_resp = self.client.post(
+            reverse("api_persona_switch_challenge"),
+            data=json.dumps({"target_did": did1, "level": 0}),
+            content_type="application/json",
+        )
+        self.assertEqual(l0_resp.status_code, 403)
+
+        # Anonymous callers are redirected to OIDC login by @login_required.
         anon_client = Client()
         anon_resp = anon_client.post(
             reverse("api_persona_switch"),
-            data=json.dumps({"did": "did:key:z6Mkanonreject1"}),
+            data=json.dumps({"target_did": did1}),
             content_type="application/json",
         )
-        self.assertEqual(anon_resp.status_code, 401)
+        self.assertEqual(anon_resp.status_code, 302)
 
     def test_header_display_hierarchy_rules(self):
         anchor_did = f"did:iyou:0x{self.ANCHOR_PK}"
@@ -1166,34 +1282,14 @@ class PersonaSessionSwitchTest(TestCase):
         self.assertIn("bg-violet-100", content)
         self.assertIn("text-violet-700", content)
 
-    def test_persona_switch_idempotent_when_already_active(self):
-        did = f"did:iyou:0x{self.ANCHOR_PK}"
-        self._login(did)
-        initial_session_key = self.client.session.session_key
-
-        resp = self.client.post(
-            reverse("api_persona_switch"),
-            data=json.dumps({"did": did, "persona_name": "Anchor Sovereign", "level": 1}),
-            content_type="application/json",
-        )
-        self.assertEqual(resp.status_code, 200)
-        data = resp.json()
-        self.assertTrue(data["success"])
-        self.assertFalse(data["reanchored"])
-        self.assertEqual(data["active_did"], did)
-        self.assertEqual(data["persona_name"], "Anchor Sovereign")
-        # Session key is not cycled/invalidated
-        self.assertEqual(self.client.session.session_key, initial_session_key)
-
     def test_persona_switch_handles_concurrent_linkdeck_creation(self):
-        self._login(f"did:iyou:0x{self.ANCHOR_PK}")
-        target_did = "did:key:z6MkconcurrentDeck999"
+        _priv1, did1 = self._generate_ed25519_did()
+        priv2, target_did = self._generate_ed25519_did()
+        self._login(did1)
 
         # Switch to brand new persona without a link deck
-        resp = self.client.post(
-            reverse("api_persona_switch"),
-            data=json.dumps({"did": target_did, "persona_name": "Concurrent Persona", "level": 2, "manual_switch": True}),
-            content_type="application/json",
+        resp = self._perform_signed_persona_switch(
+            self.client, priv2, target_did, persona_name="Concurrent Persona", level=2
         )
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
@@ -1201,21 +1297,18 @@ class PersonaSessionSwitchTest(TestCase):
         self.assertTrue(data["reanchored"])
         self.assertTrue(UserLinkDeck.objects.filter(user__username=target_did).exists())
 
-        # Switch again to verify idempotent recovery and existing record reuse
-        resp2 = self.client.post(
-            reverse("api_persona_switch"),
-            data=json.dumps({"did": target_did, "persona_name": "Concurrent Persona", "level": 2, "manual_switch": True}),
-            content_type="application/json",
+        # Switching again with a fresh signed challenge reuses the single deck cleanly
+        resp2 = self._perform_signed_persona_switch(
+            self.client, priv2, target_did, persona_name="Concurrent Persona", level=2
         )
         self.assertEqual(resp2.status_code, 200)
         data2 = resp2.json()
         self.assertTrue(data2["success"])
-        self.assertFalse(data2["reanchored"])
         self.assertEqual(UserLinkDeck.objects.filter(user__username=target_did).count(), 1)
 
 
 class GlobalBridgeClientContractTest(TestCase):
-    """Phase 36: bridge_client hoisted to base.html + persona-switch CSRF hardening."""
+    """Phase 36: bridge_client hoisted to base.html + Ed25519 & CSRF persona-switch hardening."""
 
     def _login(self, username):
         user = User.objects.create_user(username=username)
@@ -1229,9 +1322,11 @@ class GlobalBridgeClientContractTest(TestCase):
         content = response.content.decode()
         # bridge_client.js ships once from base.html.
         self.assertEqual(content.count("js/bridge_client.js"), 1)
-        # Sub-pages carry the active session identity context.
+        # Sub-pages carry the active session identity context and CSRF meta tag.
         self.assertIn("window.CURRENT_SESSION_DID", content)
         self.assertIn('CURRENT_SESSION_DID = "did:key:z6Mkglobalbridge1"', content)
+        self.assertIn('<meta name="csrf-token" content="', content)
+        self.assertIn('window.CSRF_COOKIE_NAME = "wun_csrftoken";', content)
 
     def test_feed_and_dashboard_do_not_duplicate_bridge_script(self):
         self._login("did:key:z6Mkglobalbridge2")
@@ -1242,26 +1337,35 @@ class GlobalBridgeClientContractTest(TestCase):
         self.assertEqual(feed_resp.content.decode().count("js/bridge_client.js"), 1)
         self.assertEqual(dash_resp.content.decode().count("js/bridge_client.js"), 1)
 
-    def test_persona_switch_accepts_post_without_csrf_token(self):
-        # CSRF enforcement skipped server-side, so the local bridge can re-anchor
-        # the session even when the csrftoken cookie is absent on first connect.
+    def test_persona_switch_rejects_post_without_csrf_token(self):
+        # Strict Django CSRF enforcement is mandatory on both challenge and switch endpoints.
         self._login("did:key:z6Mkglobalbridge3")
         from django.test import Client as RawClient
         raw = RawClient(enforce_csrf_checks=True)
         raw.force_login(User.objects.get(username="did:key:z6Mkglobalbridge3"))
-        resp = raw.post(
-            reverse("api_persona_switch"),
-            data=json.dumps({"did": "did:key:z6Mkswitchtarget1", "persona_name": "Sov", "level": 2}),
+
+        ch_resp = raw.post(
+            reverse("api_persona_switch_challenge"),
+            data=json.dumps({"target_did": "did:key:z6Mkswitchtarget1", "level": 2}),
             content_type="application/json",
         )
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(resp.json()["success"])
+        self.assertEqual(ch_resp.status_code, 403)
+
+        resp = raw.post(
+            reverse("api_persona_switch"),
+            data=json.dumps({"target_did": "did:key:z6Mkswitchtarget1", "did": "did:key:z6Mkswitchtarget1", "level": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 403)
 
     def test_bridge_client_carries_csrf_fallback_and_global_session_did(self):
         src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
         self.assertIn("function getCsrfToken", src)
-        self.assertIn('getCookie("csrftoken")', src)
-        self.assertIn("name=csrfmiddlewaretoken", src)
+        self.assertIn('meta[name="csrf-token"]', src)
+        self.assertIn('input[name="csrfmiddlewaretoken"]', src)
+        self.assertIn('readCookie("csrftoken")', src)
+        self.assertIn("/api/auth/persona-switch/challenge/", src)
+        self.assertIn("signChallenge", src)
         self.assertIn("window.CURRENT_SESSION_DID", src)
         self.assertIn("window.getCsrfToken = getCsrfToken", src)
 

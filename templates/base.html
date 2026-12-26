@@ -4,6 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <title>{% block head_title %}{% block title %}iyou_wun — Sovereign Social Hub{% endblock %}{% endblock %}</title>
     <link rel="icon" type="image/png" href="{% static 'img/logo_square.png' %}">
     <link rel="shortcut icon" href="{% static 'img/logo_square.png' %}">
@@ -26,6 +27,8 @@
       window.USER_DID = "{{ user_did|default:''|escapejs }}";
       window.IYOU_FILE_BASE_URL = "{{ IYOU_FILE_BASE_URL|default:'https://file.iyou.me'|escapejs }}";
       window.IYOU_SNAP_BASE_URL = "{{ IYOU_SNAP_BASE_URL|default:'https://snap.iyou.me'|escapejs }}";
+      window.IYOU_APP_SLUG = "wun";
+      window.CSRF_COOKIE_NAME = "wun_csrftoken";
       window.PENDING_SOVEREIGN_MIGRATION = null;
     </script>
     {% if request.session.pending_sovereign_graph_migration %}
