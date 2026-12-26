@@ -35,9 +35,11 @@
   }
   #iyou-map-svg .map-core-spoke {
     stroke: rgba(139, 92, 246, 0.55);
+    transition: stroke 220ms ease, stroke-width 220ms ease;
   }
   #iyou-map-svg .map-nucleus-halo {
     stroke: rgba(139, 92, 246, 0.40);
+    transition: stroke 220ms ease, stroke-width 220ms ease;
   }
   #iyou-map-svg .map-node-label-live {
     fill: #e2e8f0;
@@ -107,6 +109,88 @@
   }
   .dark #iyou-map-svg .map-zodiac-pip-glyph {
     color: #0f172a;
+  }
+  /* Orbital Accordion (CSS-driven ring refocusing; focused orbit stays locked at scale(1)) */
+  #iyou-map-svg .map-orbit {
+    transform-origin: 0px 0px;
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+    will-change: transform, opacity;
+  }
+  #iyou-map-svg[data-focus-ring="core"] .map-orbit-core { transform: scale(1); opacity: 1; }
+  #iyou-map-svg[data-focus-ring="core"] .map-orbit-pillar { transform: scale(1.03); opacity: 0.78; }
+  #iyou-map-svg[data-focus-ring="core"] .map-orbit-zodiac { transform: scale(1.03); opacity: 0.72; }
+  #iyou-map-svg[data-focus-ring="core"] .map-orbit-mesh { transform: scale(1.03); opacity: 0.62; }
+
+  #iyou-map-svg[data-focus-ring="pillar"] .map-orbit-core { transform: scale(0.92); opacity: 0.78; }
+  #iyou-map-svg[data-focus-ring="pillar"] .map-orbit-pillar { transform: scale(1); opacity: 1; }
+  #iyou-map-svg[data-focus-ring="pillar"] .map-orbit-zodiac { transform: scale(1.03); opacity: 0.80; }
+  #iyou-map-svg[data-focus-ring="pillar"] .map-orbit-mesh { transform: scale(1.03); opacity: 0.64; }
+
+  #iyou-map-svg[data-focus-ring="zodiac"] .map-orbit-core { transform: scale(0.84); opacity: 0.68; }
+  #iyou-map-svg[data-focus-ring="zodiac"] .map-orbit-pillar { transform: scale(0.90); opacity: 0.76; }
+  #iyou-map-svg[data-focus-ring="zodiac"] .map-orbit-zodiac { transform: scale(1); opacity: 1; }
+  #iyou-map-svg[data-focus-ring="zodiac"] .map-orbit-mesh { transform: scale(1.03); opacity: 0.62; }
+
+  #iyou-map-svg[data-focus-ring="mesh"] .map-orbit-core { transform: scale(0.82); opacity: 0.62; }
+  #iyou-map-svg[data-focus-ring="mesh"] .map-orbit-pillar { transform: scale(0.89); opacity: 0.70; }
+  #iyou-map-svg[data-focus-ring="mesh"] .map-orbit-zodiac { transform: scale(0.94); opacity: 0.78; }
+  #iyou-map-svg[data-focus-ring="mesh"] .map-orbit-mesh { transform: scale(1); opacity: 1; }
+
+  /* Civic cross-orbit pairing: keep iyou_poly & Mutable Civic quartet bright together */
+  #iyou-map-svg[data-constellation="civic"]:not([data-focus-ring="pillar"]) .map-orbit-pillar { opacity: 0.94; }
+  #iyou-map-svg[data-constellation="civic"]:not([data-focus-ring="zodiac"]) .map-orbit-zodiac { opacity: 0.94; }
+
+  /* Filter opacity protection: never dim matching search/category results across orbits */
+  #iyou-map-svg[data-filter-active="true"] .map-orbit { opacity: 1 !important; }
+
+  /* Constellation Resonance layers (hidden at rest, revealed via data-constellation) */
+  #iyou-map-svg .map-constellation-layer,
+  #iyou-map-svg .map-constellation-utils,
+  #iyou-map-svg .map-poly-civic-halo {
+    opacity: 0;
+    transition: opacity 220ms ease;
+  }
+  #iyou-map-svg[data-constellation="creative"] .map-constellation-creative { opacity: 1; }
+  #iyou-map-svg[data-constellation="commerce"] .map-constellation-commerce { opacity: 1; }
+  #iyou-map-svg[data-constellation="civic"] .map-constellation-civic,
+  #iyou-map-svg[data-constellation="civic"] .map-poly-civic-halo { opacity: 1; }
+  #iyou-map-svg[data-constellation="utils"] .map-constellation-utils { opacity: 1; }
+
+  /* Light mode (dark drawer #070A11) unified domain-color tokens */
+  #iyou-map-svg .map-constellation-creative .map-constellation-arc { stroke: #fb7185; }
+  #iyou-map-svg .map-constellation-creative .map-constellation-halo { stroke: rgba(251, 113, 133, 0.45); }
+  #iyou-map-svg .map-constellation-commerce .map-constellation-arc { stroke: #34d399; }
+  #iyou-map-svg .map-constellation-commerce .map-constellation-halo { stroke: rgba(52, 211, 153, 0.45); }
+  #iyou-map-svg .map-constellation-civic .map-constellation-arc,
+  #iyou-map-svg .map-poly-civic-halo { stroke: #a78bfa; }
+  #iyou-map-svg .map-constellation-civic .map-constellation-halo { stroke: rgba(167, 139, 250, 0.50); }
+  #iyou-map-svg .map-constellation-utils .map-constellation-arc { stroke: #38bdf8; }
+  #iyou-map-svg[data-constellation="comms"] .map-core-spoke,
+  #iyou-map-svg[data-constellation="comms"] .map-nucleus-halo {
+    stroke: #a78bfa;
+    stroke-width: 2.2;
+  }
+
+  /* Dark mode (light drawer #f1f5f9) unified domain-color tokens */
+  .dark #iyou-map-svg .map-constellation-creative .map-constellation-arc { stroke: #e11d48; }
+  .dark #iyou-map-svg .map-constellation-creative .map-constellation-halo { stroke: rgba(225, 29, 72, 0.40); }
+  .dark #iyou-map-svg .map-constellation-commerce .map-constellation-arc { stroke: #059669; }
+  .dark #iyou-map-svg .map-constellation-commerce .map-constellation-halo { stroke: rgba(5, 150, 105, 0.40); }
+  .dark #iyou-map-svg .map-constellation-civic .map-constellation-arc,
+  .dark #iyou-map-svg .map-poly-civic-halo { stroke: #7c3aed; }
+  .dark #iyou-map-svg .map-constellation-civic .map-constellation-halo { stroke: rgba(124, 58, 237, 0.45); }
+  .dark #iyou-map-svg .map-constellation-utils .map-constellation-arc { stroke: #0284c7; }
+  .dark #iyou-map-svg[data-constellation="comms"] .map-core-spoke,
+  .dark #iyou-map-svg[data-constellation="comms"] .map-nucleus-halo {
+    stroke: #7c3aed;
+    stroke-width: 2.2;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    #iyou-map-svg .map-orbit {
+      transform: none !important;
+      transition: opacity 150ms ease;
+    }
   }
 </style>
 <!-- Layer 0: Sovereign Ecosystem Bar (High-Contrast Inversion, id="layer-0-ecosystem-bar") -->
@@ -689,6 +773,97 @@
   // crosses the 4px threshold. Consumed by the node click handler so panning
   // never fires an accidental node selection.
   let didDrag = false;
+  let isMapGestureActive = false;
+  let _focusLeaveTimer = null;
+  let hasExplicitFocusLock = false;
+
+  function getOrbitForSlug(slug) {
+    if (!slug || slug === 'home' || slug === 'mobile') return null;
+    if (nodeCoords[slug] && nodeCoords[slug].orbit) return nodeCoords[slug].orbit;
+    const layout = getMapLayoutData();
+    if (slug === (layout.core || 'link')) return 'core';
+    if ((layout.nucleus || []).includes(slug) || (layout.core_utils || []).includes(slug)) return 'core';
+    if ((layout.pillars || layout.ring1 || []).includes(slug)) return 'pillar';
+    if ((layout.zodiac_stations || []).some(st => st && st.slug === slug)) return 'zodiac';
+    if ((layout.ring3 || []).includes(slug)) return 'mesh';
+    return null;
+  }
+
+  function getConstellationForSlug(slug) {
+    if (!slug || slug === 'home' || slug === 'mobile') return null;
+    const layout = getMapLayoutData();
+    if (slug === (layout.core || 'link') || (layout.nucleus || []).includes(slug)) return 'comms';
+    if ((layout.core_utils || []).includes(slug)) return 'utils';
+    if (slug === 'poly') return 'civic';
+    const station = (layout.zodiac_stations || []).find(st => st && st.slug === slug);
+    if (station && station.domain) return station.domain;
+    return null;
+  }
+
+  function setMapFocusState(orbit, constellation) {
+    if (_focusLeaveTimer) {
+      clearTimeout(_focusLeaveTimer);
+      _focusLeaveTimer = null;
+    }
+    const svg = document.getElementById('iyou-map-svg');
+    if (!svg) return;
+    if (orbit) svg.setAttribute('data-focus-ring', orbit);
+    else svg.removeAttribute('data-focus-ring');
+    if (constellation) svg.setAttribute('data-constellation', constellation);
+    else svg.removeAttribute('data-constellation');
+  }
+
+  function clearMapFocusState(immediate) {
+    if (_focusLeaveTimer) {
+      clearTimeout(_focusLeaveTimer);
+      _focusLeaveTimer = null;
+    }
+    const applyClear = () => {
+      _focusLeaveTimer = null;
+      if (hasExplicitFocusLock && lockedNode && lockedNode.type === 'app' && lockedNode.slug) {
+        setMapFocusState(getOrbitForSlug(lockedNode.slug), getConstellationForSlug(lockedNode.slug));
+        return;
+      }
+      const svg = document.getElementById('iyou-map-svg');
+      if (!svg) return;
+      svg.removeAttribute('data-focus-ring');
+      svg.removeAttribute('data-constellation');
+    };
+    if (immediate) {
+      hasExplicitFocusLock = false;
+      const svg = document.getElementById('iyou-map-svg');
+      if (svg) {
+        svg.removeAttribute('data-focus-ring');
+        svg.removeAttribute('data-constellation');
+      }
+      return;
+    }
+    _focusLeaveTimer = setTimeout(applyClear, 120);
+  }
+
+  function selectMapNode(slug) {
+    lockedNode = { type: 'app', slug: slug };
+    selectedNode = { type: 'app', slug: slug };
+    lockedSlug = slug;
+    selectedSlug = slug;
+    hasExplicitFocusLock = true;
+    updateNodeInspector(slug);
+    updateSelectionRing(slug, false);
+    updateEnclavePillHighlights(null);
+    setMapFocusState(getOrbitForSlug(slug), getConstellationForSlug(slug));
+  }
+
+  function clearMapSelectionAndFocus() {
+    hasExplicitFocusLock = false;
+    clearMapFocusState(true);
+    lockedNode = { type: 'app', slug: CURRENT_APP_SLUG };
+    selectedNode = { type: 'app', slug: CURRENT_APP_SLUG };
+    lockedSlug = CURRENT_APP_SLUG;
+    selectedSlug = CURRENT_APP_SLUG;
+    updateNodeInspector(CURRENT_APP_SLUG);
+    updateSelectionRing(null, false);
+    updateEnclavePillHighlights(null);
+  }
 
   function updateEnclavePillHighlights(activeEnclaveSlug) {
     const homeBtn = document.getElementById('map-enclave-bridge-pill');
@@ -780,7 +955,7 @@
 
     let svgHtml = '';
 
-    // Defs: background glow
+    // Defs: background glow & static cardinal crosshairs / compass markers (outside orbit transforms)
     svgHtml += `
       <defs>
         <radialGradient id="map-bg-glow" cx="50%" cy="50%" r="50%">
@@ -790,49 +965,14 @@
         </radialGradient>
       </defs>
       <circle cx="0" cy="0" r="${R3 + 30}" fill="url(#map-bg-glow)" pointer-events="none"/>
+      <line x1="0" y1="${-R3 - 48}" x2="0" y2="${R3 + 48}" class="map-cardinal-spoke" stroke-width="1" stroke-dasharray="2 3" pointer-events="none"/>
+      <line x1="${-R3 - 48}" y1="0" x2="${R3 + 48}" y2="0" class="map-cardinal-spoke" stroke-width="1" stroke-dasharray="2 3" pointer-events="none"/>
+      <text x="0" y="${-R3 - 54}" text-anchor="middle" dominant-baseline="central" class="map-compass-marker" font-family="monospace" font-size="11" font-weight="bold" pointer-events="none">N</text>
+      <text x="${R3 + 54}" y="0" text-anchor="middle" dominant-baseline="central" class="map-compass-marker" font-family="monospace" font-size="11" font-weight="bold" pointer-events="none">E</text>
+      <text x="0" y="${R3 + 54}" text-anchor="middle" dominant-baseline="central" class="map-compass-marker" font-family="monospace" font-size="11" font-weight="bold" pointer-events="none">S</text>
+      <text x="${-R3 - 54}" y="0" text-anchor="middle" dominant-baseline="central" class="map-compass-marker" font-family="monospace" font-size="11" font-weight="bold" pointer-events="none">W</text>
     `;
 
-    // Concentric orbital guide rings (4 orbits around Core: R_inner, R_pillar, R_zodiac, R3)
-    svgHtml += `
-      <circle cx="0" cy="0" r="${R_inner}" fill="none" class="map-guide-ring" stroke-dasharray="4 4" stroke-width="1"/>
-      <circle cx="0" cy="0" r="${R_pillar}" fill="none" class="map-guide-ring" stroke-dasharray="4 4" stroke-width="1.1"/>
-      <circle cx="0" cy="0" r="${R_zodiac}" fill="none" class="map-guide-ring" stroke-dasharray="4 4" stroke-width="1.2"/>
-      <circle cx="0" cy="0" r="${R3}" fill="none" class="map-guide-ring" stroke-dasharray="5 5" stroke-width="1.2"/>
-      <circle cx="0" cy="0" r="${R3 - 24}" fill="none" class="map-guide-track" stroke-width="1"/>
-      <circle cx="0" cy="0" r="${R3 + 24}" fill="none" class="map-guide-track" stroke-width="1"/>
-    `;
-
-    // Cardinal spokes and markers
-    svgHtml += `
-      <line x1="0" y1="${-R3 - 48}" x2="0" y2="${R3 + 48}" class="map-cardinal-spoke" stroke-width="1" stroke-dasharray="2 3"/>
-      <line x1="${-R3 - 48}" y1="0" x2="${R3 + 48}" y2="0" class="map-cardinal-spoke" stroke-width="1" stroke-dasharray="2 3"/>
-      <text x="0" y="${-R3 - 54}" text-anchor="middle" dominant-baseline="central" class="map-compass-marker" font-family="monospace" font-size="11" font-weight="bold">N</text>
-      <text x="${R3 + 54}" y="0" text-anchor="middle" dominant-baseline="central" class="map-compass-marker" font-family="monospace" font-size="11" font-weight="bold">E</text>
-      <text x="0" y="${R3 + 54}" text-anchor="middle" dominant-baseline="central" class="map-compass-marker" font-family="monospace" font-size="11" font-weight="bold">S</text>
-      <text x="${-R3 - 54}" y="0" text-anchor="middle" dominant-baseline="central" class="map-compass-marker" font-family="monospace" font-size="11" font-weight="bold">W</text>
-    `;
-
-    // Core aura, 120° Y-spokes to comms trio (210°, 330°, 90°), and primary comms halos
-    const nucleusSlugs = layout.nucleus || ["wun", "chat", "meet"];
-    const nucleusAngles = [210, 330, 90];
-    const spokeRStart = 32;
-    const spokeREnd = R_inner - 24;
-    svgHtml += `<g pointer-events="none">`;
-    svgHtml += `<circle cx="0" cy="0" r="32" fill="none" class="map-core-aura" stroke-width="1.25" stroke-dasharray="3 3"/>`;
-    nucleusAngles.forEach(angleDeg => {
-      const rad = angleDeg * Math.PI / 180;
-      const x1 = Math.round(spokeRStart * Math.cos(rad) * 10) / 10;
-      const y1 = Math.round(spokeRStart * Math.sin(rad) * 10) / 10;
-      const x2 = Math.round(spokeREnd * Math.cos(rad) * 10) / 10;
-      const y2 = Math.round(spokeREnd * Math.sin(rad) * 10) / 10;
-      const hx = Math.round(R_inner * Math.cos(rad) * 10) / 10;
-      const hy = Math.round(R_inner * Math.sin(rad) * 10) / 10;
-      svgHtml += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="map-core-spoke" stroke-width="1.5"/>`;
-      svgHtml += `<circle cx="${hx}" cy="${hy}" r="26" fill="none" class="map-nucleus-halo" stroke-width="1.25" stroke-dasharray="3 2"/>`;
-    });
-    svgHtml += `</g>`;
-
-    // Data-Driven 12-Sign Zodiac Wheel on Ring 3 (R_zodiac = 258)
     // Pure geometric 24x24 SVG paths (no Unicode zodiac characters) in astronomical counter-clockwise order.
     const ZODIAC_PATHS = {
       aries: 'M12 20V10C12 6.5 9.8 4.5 7.5 4.5C5.2 4.5 4 6.2 4 8M12 10C12 6.5 14.2 4.5 16.5 4.5C18.8 4.5 20 6.2 20 8',
@@ -851,80 +991,45 @@
     const zodiacStations = Array.isArray(layout.zodiac_stations) && layout.zodiac_stations.length
       ? layout.zodiac_stations
       : [
-          { id: 'aries', angle: 0, slug: 'hear' },
-          { id: 'taurus', angle: 330, slug: null },
-          { id: 'gemini', angle: 300, slug: null },
-          { id: 'cancer', angle: 270, slug: 'show' },
-          { id: 'leo', angle: 240, slug: null },
-          { id: 'virgo', angle: 210, slug: null },
-          { id: 'libra', angle: 180, slug: 'muse' },
-          { id: 'scorpio', angle: 150, slug: null },
-          { id: 'sagittarius', angle: 120, slug: null },
-          { id: 'capricorn', angle: 90, slug: 'clar' },
-          { id: 'aquarius', angle: 60, slug: null },
-          { id: 'pisces', angle: 30, slug: null },
+          { id: 'aries', angle: 0, domain: 'creative', slug: 'hear' },
+          { id: 'taurus', angle: 330, domain: 'commerce', slug: null },
+          { id: 'gemini', angle: 300, domain: 'civic', slug: null },
+          { id: 'cancer', angle: 270, domain: 'creative', slug: 'show' },
+          { id: 'leo', angle: 240, domain: 'commerce', slug: null },
+          { id: 'virgo', angle: 210, domain: 'civic', slug: null },
+          { id: 'libra', angle: 180, domain: 'creative', slug: 'muse' },
+          { id: 'scorpio', angle: 150, domain: 'commerce', slug: null },
+          { id: 'sagittarius', angle: 120, domain: 'civic', slug: null },
+          { id: 'capricorn', angle: 90, domain: 'creative', slug: 'clar' },
+          { id: 'aquarius', angle: 60, domain: 'commerce', slug: null },
+          { id: 'pisces', angle: 30, domain: 'civic', slug: null },
         ];
-    svgHtml += `<g class="map-zodiac-wheel" pointer-events="none">`;
-    // 12 house-cusp radial degree ticks along R_zodiac (15° offset between stations)
-    for (let i = 0; i < 12; i++) {
-      const tickRad = ((15 + i * 30) * Math.PI) / 180;
-      const tx1 = Math.round((R_zodiac - 5) * Math.cos(tickRad) * 10) / 10;
-      const ty1 = Math.round((R_zodiac - 5) * Math.sin(tickRad) * 10) / 10;
-      const tx2 = Math.round((R_zodiac + 5) * Math.cos(tickRad) * 10) / 10;
-      const ty2 = Math.round((R_zodiac + 5) * Math.sin(tickRad) * 10) / 10;
-      svgHtml += `<line x1="${tx1}" y1="${ty1}" x2="${tx2}" y2="${ty2}" class="map-zodiac-tick" stroke-width="1"/>`;
-    }
-    // Render subtle non-interactive geometric medallions (r = 13) for unclaimed stations only;
-    // occupied stations render live app nodes with Option A -45° upper-right rim pips.
-    zodiacStations.forEach(station => {
-      if (station.slug) return;
-      const pathD = ZODIAC_PATHS[station.id];
-      if (!pathD) return;
-      const rad = (station.angle * Math.PI) / 180;
-      const mx = Math.round(R_zodiac * Math.cos(rad) * 10) / 10;
-      const my = Math.round(R_zodiac * Math.sin(rad) * 10) / 10;
-      const inX1 = Math.round((R_zodiac - 17) * Math.cos(rad) * 10) / 10;
-      const inY1 = Math.round((R_zodiac - 17) * Math.sin(rad) * 10) / 10;
-      const inX2 = Math.round((R_zodiac - 13.5) * Math.cos(rad) * 10) / 10;
-      const inY2 = Math.round((R_zodiac - 13.5) * Math.sin(rad) * 10) / 10;
-      const outX1 = Math.round((R_zodiac + 13.5) * Math.cos(rad) * 10) / 10;
-      const outY1 = Math.round((R_zodiac + 13.5) * Math.sin(rad) * 10) / 10;
-      const outX2 = Math.round((R_zodiac + 17) * Math.cos(rad) * 10) / 10;
-      const outY2 = Math.round((R_zodiac + 17) * Math.sin(rad) * 10) / 10;
-      svgHtml += `
-        <g data-zodiac-sign="${station.id}">
-          <line x1="${inX1}" y1="${inY1}" x2="${inX2}" y2="${inY2}" class="map-zodiac-tick" stroke-width="0.9"/>
-          <line x1="${outX1}" y1="${outY1}" x2="${outX2}" y2="${outY2}" class="map-zodiac-tick" stroke-width="0.9"/>
-          <circle cx="${mx}" cy="${my}" r="13" class="map-zodiac-medallion" stroke-width="1" stroke-dasharray="2.5 2"/>
-          <svg x="${Math.round((mx - 7) * 10) / 10}" y="${Math.round((my - 7) * 10) / 10}" width="14" height="14" viewBox="0 0 24 24" class="map-zodiac-glyph">
-            <path d="${pathD}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </g>
-      `;
-    });
-    svgHtml += `</g>`;
 
-    // Orbital ring caption metadata preserved for a future ecosystem settings toggle.
-    // Disabled by default (SHOW_MAP_RING_CAPTIONS = false) to avoid colliding with
-    // the YOU ARE HERE beacon and the 12-sign zodiac backdrop wheel.
-    const SHOW_MAP_RING_CAPTIONS = false;
-    const MAP_RING_CAPTIONS = [
-      { id: 'inner', radius: R_inner, angle: 240, rotation: -30, fontSize: 7, letterSpacing: 1.4, label: 'INNER CORE · COMMS &amp; UTILITIES' },
-      { id: 'pillar', radius: R_pillar, angle: 240, rotation: -30, fontSize: 7, letterSpacing: 1.4, label: 'PILLAR ORBIT · GOVERNANCE &amp; VAULTS' },
-      { id: 'zodiac', radius: R_zodiac - 26, angle: 225, rotation: -45, fontSize: 7.5, letterSpacing: 1.5, label: 'ZODIAC WHEEL · CREATIVE · COMMERCE · CIVIC' },
-      { id: 'outer', radius: R3, angle: 240, rotation: -30, fontSize: 7.5, letterSpacing: 1.5, label: 'FEDERATION MESH' },
-    ];
-    if (SHOW_MAP_RING_CAPTIONS || Boolean(window.IYOU_MAP_SHOW_RING_LABELS)) {
-      MAP_RING_CAPTIONS.forEach(cap => {
-        const rad = (cap.angle * Math.PI) / 180;
-        const cx = Math.round(cap.radius * Math.cos(rad) * 10) / 10;
-        const cy = Math.round(cap.radius * Math.sin(rad) * 10) / 10;
-        svgHtml += `<text x="${cx}" y="${cy}" transform="rotate(${cap.rotation} ${cx} ${cy})" text-anchor="middle" dominant-baseline="central" class="map-ring-caption" font-family="monospace" font-size="${cap.fontSize}" font-weight="600" letter-spacing="${cap.letterSpacing}">${cap.label}</text>`;
-      });
+    function buildCurvedLoopPaths(angles, radius, rCtrl, strokeWidth, dashArray) {
+      let out = '';
+      for (let i = 0; i < angles.length; i++) {
+        const a1 = angles[i];
+        const a2 = angles[(i + 1) % angles.length];
+        const diff = ((a2 - a1 + 540) % 360) - 180;
+        const aMid = a1 + diff / 2;
+        const r1 = (a1 * Math.PI) / 180;
+        const r2 = (a2 * Math.PI) / 180;
+        const rm = (aMid * Math.PI) / 180;
+        const x1 = Math.round(radius * Math.cos(r1) * 10) / 10;
+        const y1 = Math.round(radius * Math.sin(r1) * 10) / 10;
+        const x2 = Math.round(radius * Math.cos(r2) * 10) / 10;
+        const y2 = Math.round(radius * Math.sin(r2) * 10) / 10;
+        const cx = Math.round(rCtrl * Math.cos(rm) * 10) / 10;
+        const cy = Math.round(rCtrl * Math.sin(rm) * 10) / 10;
+        const dashAttr = dashArray ? ` stroke-dasharray="${dashArray}"` : '';
+        out += `<path d="M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}" fill="none" class="map-constellation-arc" stroke-width="${strokeWidth}" stroke-linecap="round"${dashAttr}/>`;
+      }
+      return out;
     }
 
     function makeNodeMarkup(slug, x, y, rNode, opts) {
-      nodeCoords[slug] = { x, y, r: rNode };
+      const orbit = (opts && opts.orbit) || 'mesh';
+      nodeCoords[slug] = { x, y, r: rNode, orbit: orbit };
       const meta = getEcosystemRegistry()[slug] || {};
       const status = meta.status || 'DEV_WIP';
       const colorHex = meta.color_hex || '#8B5CF6';
@@ -932,15 +1037,21 @@
       const isBeta = (status === 'BETA');
       const isLive = (status === 'ACTIVE' || status === 'BETA');
       const zodiacSignId = opts && opts.zodiacSignId ? opts.zodiacSignId : null;
+      const includePolyCivicHalo = Boolean(opts && opts.polyCivicHalo);
 
       let nodeMarkup = `
         <g class="map-node group cursor-pointer transition-opacity duration-200"
            data-slug="${slug}"
+           data-orbit="${orbit}"
            data-status="${status}"
            onclick="handleMapNodeClick('${slug}', event)"
            onmouseenter="handleMapNodeMouseEnter('${slug}', ${x}, ${y}, event)"
            onmouseleave="handleMapNodeMouseLeave()">
       `;
+
+      if (includePolyCivicHalo) {
+        nodeMarkup += `<circle cx="${x}" cy="${y}" r="28" fill="none" class="map-poly-civic-halo" stroke-width="1.6" stroke-dasharray="3 3" pointer-events="none"/>`;
+      }
 
       if (isCurrent) {
         nodeMarkup += `
@@ -1022,31 +1133,97 @@
       return nodeMarkup;
     }
 
-    // 0. Core Hub: iyou_link at (0, 0) (r = 26 hero badge)
-    svgHtml += makeNodeMarkup(coreSlug, 0, 0, 26);
-
-    // 1. Ring 1 — Inner Core (R_inner = 100, 6 nodes at 60° intervals):
-    //    - Primary Comms Trio (wun 210°, chat 330°, meet 90°) with Y-spokes to Core
-    //    - Core Utility Midpoints (snap 270°, noti 150°, file 30°) in the 60° gaps
-    nucleusSlugs.forEach((slug, idx) => {
-      const angleDeg = nucleusAngles[idx % nucleusAngles.length];
+    // ── Orbit 4: Outer Federation Mesh (.map-orbit-mesh) ──
+    svgHtml += `<g class="map-orbit map-orbit-mesh">`;
+    svgHtml += `
+      <circle cx="0" cy="0" r="${R3}" fill="none" class="map-guide-ring" stroke-dasharray="5 5" stroke-width="1.2" pointer-events="none"/>
+      <circle cx="0" cy="0" r="${R3 - 24}" fill="none" class="map-guide-track" stroke-width="1" pointer-events="none"/>
+      <circle cx="0" cy="0" r="${R3 + 24}" fill="none" class="map-guide-track" stroke-width="1" pointer-events="none"/>
+    `;
+    ring3Slugs.forEach((slug, idx) => {
+      const angleDeg = -90 + ((idx + 0.5) * 360 / ring3Count);
+      const rStaggered = (idx % 2 === 0) ? (R3 - 24) : (R3 + 24);
       const rad = angleDeg * Math.PI / 180;
-      const x = Math.round(R_inner * Math.cos(rad) * 10) / 10;
-      const y = Math.round(R_inner * Math.sin(rad) * 10) / 10;
-      svgHtml += makeNodeMarkup(slug, x, y, 22);
+      const x = Math.round(rStaggered * Math.cos(rad) * 10) / 10;
+      const y = Math.round(rStaggered * Math.sin(rad) * 10) / 10;
+      svgHtml += makeNodeMarkup(slug, x, y, 19, { orbit: 'mesh' });
     });
+    svgHtml += `<g id="map-selection-layer-mesh" pointer-events="none"></g>`;
+    svgHtml += `</g>`;
 
-    const coreUtilSlugs = layout.core_utils || ["snap", "noti", "file"];
-    const coreUtilAngles = [270, 150, 30];
-    coreUtilSlugs.forEach((slug, idx) => {
-      const angleDeg = coreUtilAngles[idx % coreUtilAngles.length];
-      const rad = angleDeg * Math.PI / 180;
-      const x = Math.round(R_inner * Math.cos(rad) * 10) / 10;
-      const y = Math.round(R_inner * Math.sin(rad) * 10) / 10;
-      svgHtml += makeNodeMarkup(slug, x, y, 22);
+    // ── Orbit 3: 12-Sign Zodiac Wheel (.map-orbit-zodiac) ──
+    svgHtml += `<g class="map-orbit map-orbit-zodiac">`;
+    svgHtml += `<circle cx="0" cy="0" r="${R_zodiac}" fill="none" class="map-guide-ring" stroke-dasharray="4 4" stroke-width="1.2" pointer-events="none"/>`;
+    // Pre-rendered curved Bezier constellation tendrils (r_ctrl = R_zodiac = 258 -> r_mid = 220.2px)
+    const zodiacConstellations = [
+      { key: 'creative', angles: [0, 270, 180, 90] },
+      { key: 'commerce', angles: [330, 240, 150, 60] },
+      { key: 'civic', angles: [300, 210, 120, 30] },
+    ];
+    zodiacConstellations.forEach(c => {
+      svgHtml += `<g class="map-constellation-layer map-constellation-${c.key}" pointer-events="none">`;
+      svgHtml += buildCurvedLoopPaths(c.angles, R_zodiac, R_zodiac, 1.8, null);
+      c.angles.forEach(ang => {
+        const st = zodiacStations.find(s => s.angle === ang);
+        const haloR = (st && st.slug) ? 27 : 17;
+        const rad = (ang * Math.PI) / 180;
+        const hx = Math.round(R_zodiac * Math.cos(rad) * 10) / 10;
+        const hy = Math.round(R_zodiac * Math.sin(rad) * 10) / 10;
+        svgHtml += `<circle cx="${hx}" cy="${hy}" r="${haloR}" fill="none" class="map-constellation-halo" stroke-width="1.5"/>`;
+      });
+      svgHtml += `</g>`;
     });
+    svgHtml += `<g class="map-zodiac-wheel" pointer-events="none">`;
+    // 12 house-cusp radial degree ticks along R_zodiac (15° offset between stations)
+    for (let i = 0; i < 12; i++) {
+      const tickRad = ((15 + i * 30) * Math.PI) / 180;
+      const tx1 = Math.round((R_zodiac - 5) * Math.cos(tickRad) * 10) / 10;
+      const ty1 = Math.round((R_zodiac - 5) * Math.sin(tickRad) * 10) / 10;
+      const tx2 = Math.round((R_zodiac + 5) * Math.cos(tickRad) * 10) / 10;
+      const ty2 = Math.round((R_zodiac + 5) * Math.sin(tickRad) * 10) / 10;
+      svgHtml += `<line x1="${tx1}" y1="${ty1}" x2="${tx2}" y2="${ty2}" class="map-zodiac-tick" stroke-width="1"/>`;
+    }
+    // Render subtle non-interactive geometric medallions (r = 13) for unclaimed stations only
+    zodiacStations.forEach(station => {
+      if (station.slug) return;
+      const pathD = ZODIAC_PATHS[station.id];
+      if (!pathD) return;
+      const rad = (station.angle * Math.PI) / 180;
+      const mx = Math.round(R_zodiac * Math.cos(rad) * 10) / 10;
+      const my = Math.round(R_zodiac * Math.sin(rad) * 10) / 10;
+      const inX1 = Math.round((R_zodiac - 17) * Math.cos(rad) * 10) / 10;
+      const inY1 = Math.round((R_zodiac - 17) * Math.sin(rad) * 10) / 10;
+      const inX2 = Math.round((R_zodiac - 13.5) * Math.cos(rad) * 10) / 10;
+      const inY2 = Math.round((R_zodiac - 13.5) * Math.sin(rad) * 10) / 10;
+      const outX1 = Math.round((R_zodiac + 13.5) * Math.cos(rad) * 10) / 10;
+      const outY1 = Math.round((R_zodiac + 13.5) * Math.sin(rad) * 10) / 10;
+      const outX2 = Math.round((R_zodiac + 17) * Math.cos(rad) * 10) / 10;
+      const outY2 = Math.round((R_zodiac + 17) * Math.sin(rad) * 10) / 10;
+      svgHtml += `
+        <g data-zodiac-sign="${station.id}">
+          <line x1="${inX1}" y1="${inY1}" x2="${inX2}" y2="${inY2}" class="map-zodiac-tick" stroke-width="0.9"/>
+          <line x1="${outX1}" y1="${outY1}" x2="${outX2}" y2="${outY2}" class="map-zodiac-tick" stroke-width="0.9"/>
+          <circle cx="${mx}" cy="${my}" r="13" class="map-zodiac-medallion" stroke-width="1" stroke-dasharray="2.5 2"/>
+          <svg x="${Math.round((mx - 7) * 10) / 10}" y="${Math.round((my - 7) * 10) / 10}" width="14" height="14" viewBox="0 0 24 24" class="map-zodiac-glyph">
+            <path d="${pathD}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </g>
+      `;
+    });
+    svgHtml += `</g>`;
+    zodiacStations.forEach(station => {
+      if (!station.slug) return;
+      const rad = (station.angle * Math.PI) / 180;
+      const x = Math.round(R_zodiac * Math.cos(rad) * 10) / 10;
+      const y = Math.round(R_zodiac * Math.sin(rad) * 10) / 10;
+      svgHtml += makeNodeMarkup(station.slug, x, y, 22, { orbit: 'zodiac', zodiacSignId: station.id });
+    });
+    svgHtml += `<g id="map-selection-layer-zodiac" pointer-events="none"></g>`;
+    svgHtml += `</g>`;
 
-    // 2. Ring 2 — Pillar Orbit (R_pillar = 178, 120° spacing: poly 270°, name 150°, hive 30°)
+    // ── Orbit 2: Pillar Orbit (.map-orbit-pillar: poly 270°, name 150°, hive 30°) ──
+    svgHtml += `<g class="map-orbit map-orbit-pillar">`;
+    svgHtml += `<circle cx="0" cy="0" r="${R_pillar}" fill="none" class="map-guide-ring" stroke-dasharray="4 4" stroke-width="1.1" pointer-events="none"/>`;
     const pillarSlugs = layout.pillars || layout.ring1 || ["poly", "name", "hive"];
     const pillarAngles = [270, 150, 30];
     pillarSlugs.forEach((slug, idx) => {
@@ -1054,30 +1231,75 @@
       const rad = angleDeg * Math.PI / 180;
       const x = Math.round(R_pillar * Math.cos(rad) * 10) / 10;
       const y = Math.round(R_pillar * Math.sin(rad) * 10) / 10;
-      svgHtml += makeNodeMarkup(slug, x, y, 22);
+      svgHtml += makeNodeMarkup(slug, x, y, 22, { orbit: 'pillar', polyCivicHalo: slug === 'poly' });
     });
+    svgHtml += `<g id="map-selection-layer-pillar" pointer-events="none"></g>`;
+    svgHtml += `</g>`;
 
-    // 3. Ring 3 — 12-Sign Zodiac Wheel (R_zodiac = 258, occupied stations with -45° rim pips)
-    zodiacStations.forEach(station => {
-      if (!station.slug) return;
-      const rad = (station.angle * Math.PI) / 180;
-      const x = Math.round(R_zodiac * Math.cos(rad) * 10) / 10;
-      const y = Math.round(R_zodiac * Math.sin(rad) * 10) / 10;
-      svgHtml += makeNodeMarkup(station.slug, x, y, 22, { zodiacSignId: station.id });
-    });
-
-    // 4. Ring 4 — Outer Federation Mesh (16+ nodes with staggered dual-track offset ±24px)
-    ring3Slugs.forEach((slug, idx) => {
-      const angleDeg = -90 + ((idx + 0.5) * 360 / ring3Count);
-      const rStaggered = (idx % 2 === 0) ? (R3 - 24) : (R3 + 24);
+    // ── Orbit 1: Inner Core (.map-orbit-core: link, comms Y-spokes, utility triangle) ──
+    const nucleusSlugs = layout.nucleus || ["wun", "chat", "meet"];
+    const nucleusAngles = [210, 330, 90];
+    const coreUtilSlugs = layout.core_utils || ["snap", "noti", "file"];
+    const coreUtilAngles = [270, 150, 30];
+    const spokeRStart = 32;
+    const spokeREnd = R_inner - 24;
+    svgHtml += `<g class="map-orbit map-orbit-core">`;
+    svgHtml += `<circle cx="0" cy="0" r="${R_inner}" fill="none" class="map-guide-ring" stroke-dasharray="4 4" stroke-width="1" pointer-events="none"/>`;
+    svgHtml += `<g class="map-constellation-comms" pointer-events="none">`;
+    svgHtml += `<circle cx="0" cy="0" r="32" fill="none" class="map-core-aura" stroke-width="1.25" stroke-dasharray="3 3"/>`;
+    nucleusAngles.forEach(angleDeg => {
       const rad = angleDeg * Math.PI / 180;
-      const x = Math.round(rStaggered * Math.cos(rad) * 10) / 10;
-      const y = Math.round(rStaggered * Math.sin(rad) * 10) / 10;
-      svgHtml += makeNodeMarkup(slug, x, y, 19);
+      const x1 = Math.round(spokeRStart * Math.cos(rad) * 10) / 10;
+      const y1 = Math.round(spokeRStart * Math.sin(rad) * 10) / 10;
+      const x2 = Math.round(spokeREnd * Math.cos(rad) * 10) / 10;
+      const y2 = Math.round(spokeREnd * Math.sin(rad) * 10) / 10;
+      const hx = Math.round(R_inner * Math.cos(rad) * 10) / 10;
+      const hy = Math.round(R_inner * Math.sin(rad) * 10) / 10;
+      svgHtml += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="map-core-spoke" stroke-width="1.5"/>`;
+      svgHtml += `<circle cx="${hx}" cy="${hy}" r="26" fill="none" class="map-nucleus-halo" stroke-width="1.25" stroke-dasharray="3 2"/>`;
     });
+    svgHtml += `</g>`;
+    // Sky-colored equilateral curved triangle connecting core utilities (r_ctrl = 58 -> r_mid = 54.0px)
+    svgHtml += `<g class="map-constellation-utils" pointer-events="none">`;
+    svgHtml += buildCurvedLoopPaths(coreUtilAngles, R_inner, 58, 1.6, '4 3');
+    svgHtml += `</g>`;
+    // Core Hub: iyou_link at (0, 0)
+    svgHtml += makeNodeMarkup(coreSlug, 0, 0, 26, { orbit: 'core' });
+    nucleusSlugs.forEach((slug, idx) => {
+      const angleDeg = nucleusAngles[idx % nucleusAngles.length];
+      const rad = angleDeg * Math.PI / 180;
+      const x = Math.round(R_inner * Math.cos(rad) * 10) / 10;
+      const y = Math.round(R_inner * Math.sin(rad) * 10) / 10;
+      svgHtml += makeNodeMarkup(slug, x, y, 22, { orbit: 'core' });
+    });
+    coreUtilSlugs.forEach((slug, idx) => {
+      const angleDeg = coreUtilAngles[idx % coreUtilAngles.length];
+      const rad = angleDeg * Math.PI / 180;
+      const x = Math.round(R_inner * Math.cos(rad) * 10) / 10;
+      const y = Math.round(R_inner * Math.sin(rad) * 10) / 10;
+      svgHtml += makeNodeMarkup(slug, x, y, 22, { orbit: 'core' });
+    });
+    svgHtml += `<g id="map-selection-layer-core" pointer-events="none"></g>`;
+    svgHtml += `</g>`;
 
-    // Selection Ring Layer
-    svgHtml += `<g id="map-selection-layer" pointer-events="none"></g>`;
+    // Orbital ring caption metadata preserved for a future ecosystem settings toggle.
+    // Disabled by default (SHOW_MAP_RING_CAPTIONS = false) to avoid colliding with
+    // the YOU ARE HERE beacon and the 12-sign zodiac backdrop wheel.
+    const SHOW_MAP_RING_CAPTIONS = false;
+    const MAP_RING_CAPTIONS = [
+      { id: 'inner', radius: R_inner, angle: 240, rotation: -30, fontSize: 7, letterSpacing: 1.4, label: 'INNER CORE · COMMS &amp; UTILITIES' },
+      { id: 'pillar', radius: R_pillar, angle: 240, rotation: -30, fontSize: 7, letterSpacing: 1.4, label: 'PILLAR ORBIT · GOVERNANCE &amp; VAULTS' },
+      { id: 'zodiac', radius: R_zodiac - 26, angle: 225, rotation: -45, fontSize: 7.5, letterSpacing: 1.5, label: 'ZODIAC WHEEL · CREATIVE · COMMERCE · CIVIC' },
+      { id: 'outer', radius: R3, angle: 240, rotation: -30, fontSize: 7.5, letterSpacing: 1.5, label: 'FEDERATION MESH' },
+    ];
+    if (SHOW_MAP_RING_CAPTIONS || Boolean(window.IYOU_MAP_SHOW_RING_LABELS)) {
+      MAP_RING_CAPTIONS.forEach(cap => {
+        const rad = (cap.angle * Math.PI) / 180;
+        const cx = Math.round(cap.radius * Math.cos(rad) * 10) / 10;
+        const cy = Math.round(cap.radius * Math.sin(rad) * 10) / 10;
+        svgHtml += `<text x="${cx}" y="${cy}" transform="rotate(${cap.rotation} ${cx} ${cy})" text-anchor="middle" dominant-baseline="central" class="map-ring-caption" font-family="monospace" font-size="${cap.fontSize}" font-weight="600" letter-spacing="${cap.letterSpacing}">${cap.label}</text>`;
+      });
+    }
 
     svg.innerHTML = svgHtml;
     updateMapFilters();
@@ -1216,17 +1438,15 @@
   }
 
   function updateSelectionRing(slug, isPreview) {
-    const layer = document.getElementById('map-selection-layer');
-    if (!layer) return;
-    if (!slug || slug === 'home' || slug === 'mobile') {
-      layer.innerHTML = '';
-      return;
-    }
+    ['core', 'pillar', 'zodiac', 'mesh'].forEach(orb => {
+      const el = document.getElementById('map-selection-layer-' + orb);
+      if (el) el.innerHTML = '';
+    });
+    if (!slug || slug === 'home' || slug === 'mobile') return;
     const coords = nodeCoords[slug];
-    if (!coords) {
-      layer.innerHTML = '';
-      return;
-    }
+    if (!coords) return;
+    const layer = document.getElementById('map-selection-layer-' + (coords.orbit || 'mesh'));
+    if (!layer) return;
     const meta = getEcosystemRegistry()[slug] || {};
     const colorHex = meta.color_hex || '#8B5CF6';
     const r = coords.r + 5;
@@ -1239,16 +1459,19 @@
   }
 
   function handleMapNodeMouseEnter(slug, x, y, e) {
+    if (isMapGestureActive) return;
     showMapTooltip(slug, x, y, e);
     selectedNode = { type: 'app', slug: slug };
     selectedSlug = slug;
     updateNodeInspector(slug);
     updateSelectionRing(slug, true);
     updateEnclavePillHighlights(null);
+    setMapFocusState(getOrbitForSlug(slug), getConstellationForSlug(slug));
   }
 
   function handleMapNodeMouseLeave() {
     hideMapTooltip();
+    clearMapFocusState(false);
     if (lockedNode) {
       selectedNode = { ...lockedNode };
       selectedSlug = lockedNode.slug;
@@ -1300,16 +1523,10 @@
     if (didDrag) { didDrag = false; return; }
     // Clicking any satellite node clears the Gatehouse enclave selection so
     // mouseleave restores this node instead of reverting to home / mobile.
-    if (lockedNode && lockedNode.type === 'app' && lockedNode.slug === slug) {
+    if (hasExplicitFocusLock && lockedNode && lockedNode.type === 'app' && lockedNode.slug === slug) {
       executeSatelliteAction(slug, e);
     } else {
-      lockedNode = { type: 'app', slug: slug };
-      selectedNode = { type: 'app', slug: slug };
-      lockedSlug = slug;
-      selectedSlug = slug;
-      updateNodeInspector(slug);
-      updateSelectionRing(slug, false);
-      updateEnclavePillHighlights(null);
+      selectMapNode(slug);
     }
   }
 
@@ -1377,6 +1594,8 @@
       const dist = Math.hypot(e.clientX - startPoint.x, e.clientY - startPoint.y);
       if (dist <= 4) return;
       didDrag = true;
+      isMapGestureActive = true;
+      hideMapTooltip();
       if (!hasCapturedPointer) {
         try { svg.setPointerCapture(e.pointerId); } catch(err) {}
         hasCapturedPointer = true;
@@ -1398,7 +1617,14 @@
         hasCapturedPointer = false;
       }
       isPointerDown = false;
+      isMapGestureActive = false;
     }
+
+    svg.addEventListener('click', (e) => {
+      if (didDrag) { didDrag = false; return; }
+      if (e.target && e.target.closest && e.target.closest('.map-node')) return;
+      clearMapSelectionAndFocus();
+    });
 
     svg.addEventListener('pointerup', endPointer);
     svg.addEventListener('pointercancel', endPointer);
@@ -1433,6 +1659,8 @@
       } else if (e.touches.length === 2) {
         e.preventDefault();
         gestureMode = "pinch";
+        isMapGestureActive = true;
+        hideMapTooltip();
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
@@ -1445,6 +1673,7 @@
     svg.addEventListener('touchmove', (e) => {
       if (gestureMode === "pinch" && e.touches.length === 2) {
         e.preventDefault();
+        isMapGestureActive = true;
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         const currDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
@@ -1460,6 +1689,9 @@
       } else if (gestureMode === "pan" && e.touches.length === 1) {
         e.preventDefault();
         const t0 = e.touches[0];
+        if (Math.hypot(t0.clientX - panStartClient.x, t0.clientY - panStartClient.y) > 4) {
+          isMapGestureActive = true;
+        }
         const rect = svg.getBoundingClientRect();
         const renderedSize = Math.min(rect.width, rect.height) || 1;
         const scale = currentViewBox.w / renderedSize;
@@ -1478,6 +1710,7 @@
         panStartVb = { x: currentViewBox.x, y: currentViewBox.y };
       } else if (e.touches.length === 0) {
         gestureMode = "none";
+        isMapGestureActive = false;
       }
     }
 
@@ -1487,6 +1720,7 @@
 
   function resetMapView() {
     currentViewBox = { ...defaultViewBox };
+    clearMapSelectionAndFocus();
     const svg = document.getElementById('iyou-map-svg');
     if (svg) {
       svg.setAttribute('viewBox', `${defaultViewBox.x} ${defaultViewBox.y} ${defaultViewBox.w} ${defaultViewBox.h}`);
@@ -1592,10 +1826,14 @@
     }
 
     if (isEnclave) {
+      hasExplicitFocusLock = false;
+      clearMapFocusState(true);
       updateNodeInspectorEnclave(targetSlug);
       updateSelectionRing(null, false);
       updateEnclavePillHighlights(targetSlug);
     } else {
+      hasExplicitFocusLock = false;
+      clearMapFocusState(true);
       updateNodeInspector(effectiveSlug);
       updateSelectionRing(effectiveSlug, false);
       updateEnclavePillHighlights(null);
@@ -1618,6 +1856,7 @@
     frame.classList.add('translate-y-full');
     drawer.setAttribute('aria-hidden', 'true');
     hideMapTooltip();
+    clearMapFocusState(true);
 
     if (_drawerCloseTimer) {
       clearTimeout(_drawerCloseTimer);
@@ -1668,6 +1907,12 @@
   function updateMapFilters() {
     const input = document.getElementById('map-filter-input');
     const query = input ? (input.value || '').trim().toLowerCase() : '';
+    const isFiltered = Boolean(query) || currentMapCategory !== 'all';
+    const svg = document.getElementById('iyou-map-svg');
+    if (svg) {
+      if (isFiltered) svg.setAttribute('data-filter-active', 'true');
+      else svg.removeAttribute('data-filter-active');
+    }
     const creativeSlugs = new Set(['show', 'hear', 'clar', 'muse', 'draw']);
 
     const nodes = document.querySelectorAll('.map-node');
