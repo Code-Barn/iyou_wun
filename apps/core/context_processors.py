@@ -94,6 +94,7 @@ def user_identity(request):
         return context
     from .identity import (
         apply_link_profile_to_user,
+        clean_display_name,
         fetch_link_profile_by_did,
         has_custom_link_handle,
         is_placeholder_handle,
@@ -182,12 +183,13 @@ def user_identity(request):
     else:
         display_label = f"{request.user.username[:16]}... (L{level})"
 
-    if deck and deck.display_name:
-        display_name = deck.display_name
+    safe_deck_display = clean_display_name(deck.display_name, username=username) if deck else ""
+    if safe_deck_display:
+        display_name = safe_deck_display
     elif effective_handle:
         display_name = effective_handle
     elif session.get("user_display_name"):
-        display_name = str(session.get("user_display_name"))
+        display_name = clean_display_name(str(session.get("user_display_name")), username=username)
     elif persona_name:
         display_name = persona_name
     else:

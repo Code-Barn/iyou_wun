@@ -1098,10 +1098,10 @@ class PersonaSessionSwitchTest(TestCase):
         self.assertNotContains(dash_l2, "l1_handle")
         self.assertNotContains(dash_l2, "https://l1.example.com")
 
-        # Confirm L2 deck is clean and isolated
+        # Confirm L2 deck is clean and isolated (seeded from L2 persona_name, zero L1 leakage)
         user_l2 = User.objects.get(username=did_l2)
         deck_l2 = UserLinkDeck.objects.get(user=user_l2)
-        self.assertEqual(deck_l2.display_name, "")
+        self.assertEqual(deck_l2.display_name, "Burner Persona")
         self.assertEqual(deck_l2.headline, "")
         self.assertEqual(user_l2.link_items.count(), 0)
         self.assertNotEqual(deck_l2.handle, deck_l1.handle)
@@ -4493,7 +4493,7 @@ class Secp256k1PubkeyIngestionTests(TestCase):
         self.assertIn('replace(/^@/, "")', ext_src)
         self.assertIn("Enclave bridge is offline, skipping SET_PROFILE_METADATA", ext_src)
         self.assertIn('"meshProfileSync"', bridge_src)
-        self.assertIn('window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: prof }))', bridge_src)
+        self.assertIn('window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: resolvedProf }))', bridge_src)
 
     def test_rfc006_legacy_link_deck_manager_retired_in_favor_of_iyou_link_iframe(self):
         """Option A: legacy local link_deck_manager.js & _deck_manager.html are retired; dashboard embeds iyou_link."""

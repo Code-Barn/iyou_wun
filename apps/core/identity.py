@@ -104,6 +104,16 @@ def _canonical_handle_from_deck(deck) -> str:
     return f"{base}[{disc}]" if disc > 0 else base
 
 
+def clean_display_name(raw_name: str, username: str = "") -> str:
+    """Return a trimmed display name, scrubbing auto-generated placeholder handles."""
+    cleaned = (raw_name or "").strip()
+    if not cleaned:
+        return ""
+    if is_placeholder_handle(cleaned, username=username):
+        return ""
+    return cleaned
+
+
 def _parse_persona_level(value):
     if value is None or isinstance(value, bool):
         return None
@@ -366,8 +376,16 @@ def apply_link_profile_to_user(
                 if should_overwrite_look or not deck.nip05 or handle_fields or deck.nip05 != new_nip05:
                     deck.nip05 = new_nip05
                     update_fields.append("nip05")
-            if info.get("display_name") and (should_overwrite_look or not deck.display_name):
-                deck.display_name = info["display_name"][:100]
+            username = getattr(user, "username", "") or ""
+            deck_display_is_placeholder = bool(deck.display_name) and is_placeholder_handle(
+                deck.display_name, username=username
+            )
+            incoming_display = clean_display_name(info.get("display_name") or "", username=username)
+            if incoming_display and (should_overwrite_look or not deck.display_name or deck_display_is_placeholder):
+                deck.display_name = incoming_display[:100]
+                update_fields.append("display_name")
+            elif deck_display_is_placeholder:
+                deck.display_name = ""
                 update_fields.append("display_name")
             if info.get("bio") and (should_overwrite_look or not deck.headline):
                 deck.headline = info["bio"][:160]
@@ -469,8 +487,15 @@ def hydrate_deck_from_link(
             if force_look_override or not deck.nip05 or handle_fields or deck.nip05 != new_nip05:
                 deck.nip05 = new_nip05
                 update_fields.append("nip05")
-        if info["display_name"] and (force_look_override or not deck.display_name):
-            deck.display_name = info["display_name"][:100]
+        deck_display_is_placeholder = bool(deck.display_name) and is_placeholder_handle(
+            deck.display_name, username=did
+        )
+        incoming_display = clean_display_name(info["display_name"], username=did)
+        if incoming_display and (force_look_override or not deck.display_name or deck_display_is_placeholder):
+            deck.display_name = incoming_display[:100]
+            update_fields.append("display_name")
+        elif deck_display_is_placeholder:
+            deck.display_name = ""
             update_fields.append("display_name")
         if info["bio"] and (force_look_override or not deck.headline):
             deck.headline = info["bio"][:160]
@@ -663,8 +688,9 @@ def resolve_author_identity(pubkey_hex) -> dict:
     deck = _deck_for_pubkey(pk)
     if deck is not None:
         handle = _canonical_handle_from_deck(deck)
+        safe_display = clean_display_name(deck.display_name, username=deck.user.username or "")
         identity.update({
-            "display_name": deck.display_name or handle or "",
+            "display_name": safe_display or handle or "",
             "handle": handle,
             "avatar_url": deck.avatar_url or "",
             "did": deck.user.username or "",

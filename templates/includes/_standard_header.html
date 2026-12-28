@@ -6,12 +6,45 @@
     window.addEventListener("meshProfileSync", function(e) {
       var p = e.detail;
       if (!p) return;
+      var cleanHandle = p.handle ? String(p.handle).replace(/^@/, "").trim() : "";
+      var cleanDisplayName = String(p.display_name || p.profile_name || p.name || "").trim();
       var h = document.querySelectorAll(".mesh-user-handle");
       h.forEach(function(el) {
-        if (p.handle) {
-          el.textContent = "@" + String(p.handle).replace(/^@/, "");
+        if (cleanHandle) {
+          el.textContent = "@" + cleanHandle;
+        } else if (el.id === "persona-identity-handle") {
+          el.textContent = "";
+          el.classList.add("hidden");
+        } else if (cleanDisplayName) {
+          el.textContent = cleanDisplayName;
         }
       });
+      if (!cleanHandle) {
+        var nipEl = document.getElementById("persona-identity-nip05");
+        if (nipEl) {
+          nipEl.textContent = "";
+          nipEl.classList.add("hidden");
+        }
+      }
+      var container = document.getElementById("persona-switcher-container");
+      if (container) {
+        container.setAttribute("data-session-handle", cleanHandle);
+        if (cleanDisplayName) container.setAttribute("data-session-display-name", cleanDisplayName);
+      }
+      var profileLink = document.getElementById("persona-public-profile-link");
+      if (profileLink && (cleanHandle || p.did)) {
+        var geo = profileLink.getAttribute("data-geo-scope") || "";
+        var host = (geo ? geo + "." : "") + "wun.iyou.me";
+        if (cleanHandle) {
+          var encodedHandle = encodeURIComponent(cleanHandle)
+            .replace(/%5B/gi, "[")
+            .replace(/%5D/gi, "]");
+          profileLink.href = "https://" + host + "/@" + encodedHandle;
+        } else if (p.did) {
+          var encodedDid = encodeURIComponent(String(p.did)).replace(/%3A/gi, ":");
+          profileLink.href = "https://" + host + "/profile/" + encodedDid + "/";
+        }
+      }
       var a = document.querySelectorAll(".mesh-user-avatar");
       a.forEach(function(el) {
         if (p.avatar_url) {

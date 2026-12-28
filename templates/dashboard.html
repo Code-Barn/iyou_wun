@@ -125,7 +125,7 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label class="block text-xs font-mono text-slate-600 dark:text-slate-400 mb-1">Display Name (Mutable)</label>
-                <input type="text" id="profileName" value="{% firstof deck.display_name profile.display_name profile.name '' %}"
+                <input type="text" id="profileName" value="{{ canonical_display_name|default:'' }}"
                        placeholder="e.g. Alice Crypto" maxlength="100" oninput="updatePreview()"
                        class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-500" />
               </div>
@@ -650,7 +650,7 @@
 
         <div>
           <h3 id="previewDisplayName" class="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
-            {% firstof deck.display_name profile.display_name profile.name "Anonymous" %}
+            {% if canonical_display_name %}{{ canonical_display_name }}{% elif canonical_handle %}@{{ canonical_handle }}{% else %}Anonymous{% endif %}
           </h3>
           <div class="flex items-center gap-1.5 mt-0.5">
             <span id="previewHandle" class="text-[11px] font-mono text-slate-400">{% if canonical_handle %}@{{ canonical_handle }}{% else %}@unclaimed{% endif %}</span>
@@ -821,11 +821,21 @@
     var sessionDid = (typeof window.CURRENT_SESSION_DID === "string") ? window.CURRENT_SESSION_DID.trim() : "";
     var profDid = p.did ? String(p.did).trim() : "";
     if (sessionDid && profDid && profDid !== sessionDid) return;
-    if (normalizeCanonicalHandle(p.handle)) {
+    var rawDisplay = String(p.display_name || p.profile_name || p.name || "").trim();
+    var safeDisplay = (rawDisplay && !isPlaceholderHandleClient(rawDisplay)) ? rawDisplay : "";
+    var nameInput = document.getElementById("profileName");
+    if (safeDisplay && nameInput && (!nameInput.value.trim() || isPlaceholderHandleClient(nameInput.value))) {
+      nameInput.value = safeDisplay;
+    }
+    var cleanHandle = (p.handle_verified === false) ? "" : normalizeCanonicalHandle(p.handle);
+    if (cleanHandle) {
       hydrateDashboardHandle(p);
+    } else if (p.handle === "" || p.handle === null || p.handle_verified === false) {
+      hydrateDashboardHandle({ handle: "" });
     } else if (p.did && !isLevel0AnchorProfile(p)) {
       fetchByDidHandleFallback(p.did);
     }
+    if (typeof updatePreview === "function") updatePreview();
   });
 
   if (window.activeProfile && normalizeCanonicalHandle(window.activeProfile.handle)) {
@@ -1186,7 +1196,8 @@
   });
 
   function updatePreview() {
-    var name = (document.getElementById("profileName") ? document.getElementById("profileName").value : "").trim();
+    var rawName = (document.getElementById("profileName") ? document.getElementById("profileName").value : "").trim();
+    var name = (rawName && !isPlaceholderHandleClient(rawName)) ? rawName : "";
     var about = (document.getElementById("profileAbout") ? document.getElementById("profileAbout").value : "").trim();
     var pic = (document.getElementById("profilePicture") ? document.getElementById("profilePicture").value : "").trim();
     var banner = (document.getElementById("profileBanner") ? document.getElementById("profileBanner").value : "").trim();

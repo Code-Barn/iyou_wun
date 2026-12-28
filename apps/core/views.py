@@ -57,7 +57,9 @@ from services.poly_client import PolyClient, PolyConnectionError
 from .did_kit import b58decode, get_node_signing_key, get_public_key_hex, issue_vc
 from .identity import (
     _assign_handle_if_safe,
+    _canonical_handle_from_deck,
     apply_link_profile_to_user,
+    clean_display_name,
     decorate_author_identity,
     fetch_link_profile_by_did,
     get_ecosystem_pubkeys,
@@ -65,6 +67,7 @@ from .identity import (
     hydrate_deck_from_link,
     invalidate_author_identity,
     invalidate_ecosystem_cache,
+    is_placeholder_handle,
     resolve_author_identity,
 )
 from .moderation import (
@@ -232,11 +235,16 @@ def _ensure_wun_link_deck(request, target_user, payload):
     hydrated_handle = (
         "" if is_placeholder_handle(raw_hydrated, username=did) else raw_hydrated
     )
+    seed_display_name = (
+        clean_display_name(str(request.session.get("user_display_name") or ""), username=did)
+        or clean_display_name(persona_name, username=did)
+    )[:100]
 
     deck = UserLinkDeck.objects.filter(user=target_user).first()
     if deck is not None:
+        changed = []
         if hydrated_handle:
-            changed = _assign_handle_if_safe(deck, hydrated_handle, force_update=True)
+            changed.extend(_assign_handle_if_safe(deck, hydrated_handle, force_update=True))
             hydrated_nip05 = (
                 str(request.session.get("user_nip05") or "").strip()
                 or (f"{deck.handle}@iyou.me" if deck.handle and not is_placeholder_handle(deck.handle, username=did) else "")
@@ -244,15 +252,23 @@ def _ensure_wun_link_deck(request, target_user, payload):
             if hydrated_nip05 and deck.nip05 != hydrated_nip05:
                 deck.nip05 = hydrated_nip05[:300]
                 changed.append("nip05")
-            if changed:
-                changed.append("updated_at")
-                try:
-                    deck.save(update_fields=changed)
-                    invalidate_ecosystem_cache()
-                    if deck.nostr_pubkey:
-                        invalidate_author_identity(deck.nostr_pubkey)
-                except Exception:
-                    pass
+        deck_display_is_placeholder = bool(deck.display_name) and is_placeholder_handle(
+            deck.display_name, username=did
+        )
+        if not deck.display_name or deck_display_is_placeholder:
+            desired_display = seed_display_name if seed_display_name else ""
+            if deck.display_name != desired_display:
+                deck.display_name = desired_display
+                changed.append("display_name")
+        if changed:
+            changed.append("updated_at")
+            try:
+                deck.save(update_fields=changed)
+                invalidate_ecosystem_cache()
+                if deck.nostr_pubkey:
+                    invalidate_author_identity(deck.nostr_pubkey)
+            except Exception:
+                pass
     else:
         if hydrated_handle:
             try:
@@ -272,8 +288,18 @@ def _ensure_wun_link_deck(request, target_user, payload):
                 if deck is None:
                     deck, _ = UserLinkDeck.objects.get_or_create(
                         user=target_user,
-                        defaults={"handle": fallback_handle},
+                        defaults={"handle": fallback_handle, "display_name": seed_display_name},
                     )
+        if deck is not None and seed_display_name:
+            deck_display_is_placeholder = bool(deck.display_name) and is_placeholder_handle(
+                deck.display_name, username=did
+            )
+            if not deck.display_name or deck_display_is_placeholder:
+                deck.display_name = seed_display_name
+                try:
+                    deck.save(update_fields=["display_name", "updated_at"])
+                except Exception:
+                    pass
 
     canonical = _canonical_handle_from_deck(deck)
     return {"handle": canonical or hydrated_handle}
@@ -1096,18 +1122,26 @@ def dashboard(request):
     # list every known relay with its default participation state. The browser
     # then reconciles these toggles against its persisted preference.
     relay_objs = relay_catalog()
-    profile = fetch_profile_data(user_pubkey, relay_urls=relays) if user_pubkey else {}
     deck = UserLinkDeck.objects.filter(user=request.user).first()
     from .identity import _canonical_handle_from_deck, hydrate_deck_from_link
 
     canonical_handle = _canonical_handle_from_deck(deck)
-    if not canonical_handle and request.user.username.startswith("did:"):
+    needs_display_hydration = bool(
+        deck and deck.display_name and is_placeholder_handle(deck.display_name, username=request.user.username)
+    )
+    if (not canonical_handle or needs_display_hydration) and request.user.username.startswith("did:"):
         try:
             hydrate_deck_from_link(request.user.username, deck=deck, request=request)
             deck = UserLinkDeck.objects.filter(user=request.user).first()
             canonical_handle = _canonical_handle_from_deck(deck)
         except Exception:
             pass
+    profile = fetch_profile_data(user_pubkey, relay_urls=relays) if user_pubkey else {}
+    canonical_display_name = (
+        clean_display_name(getattr(deck, "display_name", "") if deck else "", username=request.user.username)
+        or clean_display_name(profile.get("display_name", ""), username=request.user.username)
+        or clean_display_name(profile.get("name", ""), username=request.user.username)
+    )
     canonical_nip05 = (
         (deck.nip05 if (deck and canonical_handle and deck.nip05) else "")
         or (f"{canonical_handle}@iyou.me" if canonical_handle else "")
@@ -1129,6 +1163,7 @@ def dashboard(request):
         "relay_objs": relay_objs,
         "deck": deck,
         "canonical_handle": canonical_handle,
+        "canonical_display_name": canonical_display_name,
         "canonical_nip05": canonical_nip05,
         "active_frictions": active_frictions,
     })
@@ -1554,14 +1589,17 @@ def api_search(request):
 
     profiles_data = []
     for deck in matching_decks:
+        deck_username = getattr(getattr(deck, "user", None), "username", "") or ""
+        canonical_handle = _canonical_handle_from_deck(deck)
+        safe_display_name = clean_display_name(deck.display_name, username=deck_username)
         profiles_data.append({
-            "handle": deck.handle,
-            "display_name": deck.display_name or deck.handle,
+            "handle": canonical_handle,
+            "display_name": safe_display_name or canonical_handle,
             "avatar_url": deck.avatar_url,
             "headline": deck.headline,
-            "nip05": deck.nip05,
+            "nip05": deck.nip05 if canonical_handle else "",
             "is_verified": deck.is_verified,
-            "url": deck.canonical_path,
+            "url": deck.canonical_path if canonical_handle else f"/profile/{deck_username}/",
         })
 
     # 2. Hashtag Suggestions
@@ -2300,13 +2338,16 @@ def api_save_profile(request):
             async_send=True,
         )
 
+    canonical_deck_handle = _canonical_handle_from_deck(deck)
+    safe_deck_display = clean_display_name(deck.display_name, username=request.user.username)
+    safe_input_name = clean_display_name(name, username=request.user.username)
     profile_data = {
-        "name": deck.display_name or deck.handle or name,
-        "display_name": deck.display_name or name,
+        "name": safe_deck_display or canonical_deck_handle or safe_input_name,
+        "display_name": safe_deck_display or safe_input_name,
         "about": deck.headline or about,
         "picture": deck.avatar_url or picture,
         "banner": deck.banner_url or banner,
-        "nip05": deck.nip05,  # Use the automatically derived NIP-05
+        "nip05": deck.nip05 if canonical_deck_handle else "",  # Use the automatically derived NIP-05
         "lud16": deck.lud16 or lud16,
     }
     request.session["user_profile_cache"] = profile_data
@@ -2576,14 +2617,20 @@ def fetch_profile_data(hex_pubkey, relay_urls=None):
         "replies": [],
         "post_count": 0,
     }
+    deck_username = ""
     if local_deck:
+        deck_username = getattr(getattr(local_deck, "user", None), "username", "") or ""
+        canonical_local_handle = _canonical_handle_from_deck(local_deck)
+        safe_display_name = clean_display_name(
+            getattr(local_deck, "display_name", ""), username=deck_username
+        )
         profile.update({
-            "name": getattr(local_deck, "display_name", "") or local_deck.handle or "",
-            "display_name": getattr(local_deck, "display_name", "") or "",
+            "name": safe_display_name or canonical_local_handle or "",
+            "display_name": safe_display_name,
             "about": local_deck.headline or "",
             "picture": sanitize_media_url(getattr(local_deck, "avatar_url", "")) if getattr(local_deck, "avatar_url", "") else "",
             "banner": sanitize_media_url(getattr(local_deck, "banner_url", "")) if getattr(local_deck, "banner_url", "") else "",
-            "nip05": getattr(local_deck, "nip05", "") or "",
+            "nip05": (getattr(local_deck, "nip05", "") or "") if canonical_local_handle else "",
             "lud16": getattr(local_deck, "lud16", "") or "",
         })
 
@@ -2606,11 +2653,12 @@ def fetch_profile_data(hex_pubkey, relay_urls=None):
 
         if content:
             # UserLinkDeck overrides Kind 0 consistently; Kind 0 only fills blank fields.
-            k0_name = content.get("display_name") or content.get("name", "")
+            k0_display = clean_display_name(content.get("display_name", ""), username=deck_username)
+            k0_name = k0_display or clean_display_name(content.get("name", ""), username=deck_username)
             if k0_name and not profile.get("name"):
                 profile["name"] = k0_name
-            if (content.get("display_name") or k0_name) and not profile.get("display_name"):
-                profile["display_name"] = content.get("display_name") or k0_name
+            if (k0_display or k0_name) and not profile.get("display_name"):
+                profile["display_name"] = k0_display or k0_name
             if content.get("about") and not profile.get("about"):
                 profile["about"] = content.get("about")
             if content.get("picture") and not profile.get("picture"):
@@ -5412,13 +5460,15 @@ def api_deck_handle(request):
 
     if is_custodial_user(request.user, request):
         try:
+            canonical_handle = _canonical_handle_from_deck(deck)
+            safe_display = clean_display_name(deck.display_name, username=request.user.username)
             metadata = {
-                "name": deck.display_name or deck.handle or "",
-                "display_name": deck.display_name or deck.handle or "",
+                "name": safe_display or canonical_handle or "",
+                "display_name": safe_display or canonical_handle or "",
                 "about": deck.headline or "",
                 "picture": deck.avatar_url or "",
                 "banner": deck.banner_url or "",
-                "nip05": derived_nip05,
+                "nip05": derived_nip05 if canonical_handle else "",
                 "lud16": deck.lud16 or "",
             }
             kind0_event = sign_as_managed(
