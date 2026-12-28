@@ -211,17 +211,49 @@ def api_backup_import(request):
 
 
 def _ensure_wun_link_deck(request, target_user, payload):
-    """Provision an isolated ``UserLinkDeck`` when a sovereign persona switches DID.
+    """Provision or reconcile an isolated ``UserLinkDeck`` on sovereign persona switch.
 
     Invoked by ``apps.core.persona_switch`` strictly *after* Ed25519 challenge-
     response verification, session flush, and ``login(request, target_user)``.
+    Always reconciles an existing deck against ``iyou_link``'s hydrated handle
+    so local ``<slug>_<8hex>`` placeholders can never shadow a claimed handle.
     """
+    from .identity import (
+        _assign_handle_if_safe,
+        _canonical_handle_from_deck,
+        invalidate_author_identity,
+        invalidate_ecosystem_cache,
+        is_placeholder_handle,
+    )
+
     did = str(getattr(target_user, "username", "") or "").strip()
     persona_name = str((payload or {}).get("persona_name") or "")[:80]
+    raw_hydrated = str(request.session.get("user_handle") or "").lstrip("@").strip()
+    hydrated_handle = (
+        "" if is_placeholder_handle(raw_hydrated, username=did) else raw_hydrated
+    )
 
     deck = UserLinkDeck.objects.filter(user=target_user).first()
-    if deck is None:
-        hydrated_handle = str(request.session.get("user_handle") or "").lstrip("@").strip()
+    if deck is not None:
+        if hydrated_handle:
+            changed = _assign_handle_if_safe(deck, hydrated_handle, force_update=True)
+            hydrated_nip05 = (
+                str(request.session.get("user_nip05") or "").strip()
+                or (f"{deck.handle}@iyou.me" if deck.handle and not is_placeholder_handle(deck.handle, username=did) else "")
+            )
+            if hydrated_nip05 and deck.nip05 != hydrated_nip05:
+                deck.nip05 = hydrated_nip05[:300]
+                changed.append("nip05")
+            if changed:
+                changed.append("updated_at")
+                try:
+                    deck.save(update_fields=changed)
+                    invalidate_ecosystem_cache()
+                    if deck.nostr_pubkey:
+                        invalidate_author_identity(deck.nostr_pubkey)
+                except Exception:
+                    pass
+    else:
         if hydrated_handle:
             try:
                 deck = claim_handle(target_user, hydrated_handle)
@@ -243,7 +275,8 @@ def _ensure_wun_link_deck(request, target_user, payload):
                         defaults={"handle": fallback_handle},
                     )
 
-    return {"handle": deck.handle if deck else ""}
+    canonical = _canonical_handle_from_deck(deck)
+    return {"handle": canonical or hydrated_handle}
 
 
 @csrf_exempt
@@ -1065,6 +1098,20 @@ def dashboard(request):
     relay_objs = relay_catalog()
     profile = fetch_profile_data(user_pubkey, relay_urls=relays) if user_pubkey else {}
     deck = UserLinkDeck.objects.filter(user=request.user).first()
+    from .identity import _canonical_handle_from_deck, hydrate_deck_from_link
+
+    canonical_handle = _canonical_handle_from_deck(deck)
+    if not canonical_handle and request.user.username.startswith("did:"):
+        try:
+            hydrate_deck_from_link(request.user.username, deck=deck, request=request)
+            deck = UserLinkDeck.objects.filter(user=request.user).first()
+            canonical_handle = _canonical_handle_from_deck(deck)
+        except Exception:
+            pass
+    canonical_nip05 = (
+        (deck.nip05 if (deck and canonical_handle and deck.nip05) else "")
+        or (f"{canonical_handle}@iyou.me" if canonical_handle else "")
+    )
     active_frictions = get_author_active_frictions(request.user.username)
     from .custodial_keys import is_custodial_user
 
@@ -1081,6 +1128,8 @@ def dashboard(request):
         "relays": relays,
         "relay_objs": relay_objs,
         "deck": deck,
+        "canonical_handle": canonical_handle,
+        "canonical_nip05": canonical_nip05,
         "active_frictions": active_frictions,
     })
 

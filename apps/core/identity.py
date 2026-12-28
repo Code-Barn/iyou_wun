@@ -21,6 +21,7 @@ the [ ⚡ iyou ] circle. Per RFC-007 §2.2, Ed25519 ``did:key:z6Mk...`` bytes ar
 NEVER derived into Nostr pubkeys.
 """
 
+import hashlib
 import logging
 import os
 import re
@@ -44,6 +45,13 @@ _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _VALID_HANDLE_RE = re.compile(r"^[a-z0-9_-]{3,32}$")
 _CANONICAL_HANDLE_RE = re.compile(r"^([a-z0-9_-]{3,32})(?:\[([1-9][0-9]*)\])?$")
 _WEB_PLACEHOLDER_RE = re.compile(r"^web_[0-9a-f]{12}$")
+# Matches WUN's auto-minted `<persona_slug>_<8hex>` fallback handles (requires
+# mixed digits + a-f hex letters when username is omitted so dates like
+# `alice_20260101` or pure words are never false-positived).
+_PERSONA_HEX8_MIXED_RE = re.compile(
+    r"^[a-z0-9_-]{3,23}_(?=[0-9a-f]{8}$)(?=.*[a-f])(?=.*[0-9])[0-9a-f]{8}$"
+)
+_PERSONA_GENERIC_HEX8_RE = re.compile(r"^persona_[0-9a-f]{8}$")
 _LINK_BY_DID_TIMEOUT = 1.5
 _LINK_BY_DID_CACHE_TTL = 120
 _LINK_BY_DID_MISS_TTL = 60
@@ -59,7 +67,15 @@ def is_placeholder_handle(raw_handle: str, username: str = "") -> bool:
         return True
     if _WEB_PLACEHOLDER_RE.fullmatch(base):
         return True
-    clean_username = (username or "").strip().lower()
+    raw_username = (username or "").strip()
+    clean_username = raw_username.lower()
+    if raw_username:
+        for candidate_u in {raw_username, clean_username}:
+            digest8 = hashlib.sha1(candidate_u.encode("utf-8")).hexdigest()[:8]
+            if base.endswith(f"_{digest8}"):
+                return True
+    if _PERSONA_GENERIC_HEX8_RE.fullmatch(base) or _PERSONA_HEX8_MIXED_RE.fullmatch(base):
+        return True
     did_suffix = clean_username.split(":")[-1] if ":" in clean_username else clean_username
     if base.startswith("z6mk") and (
         not did_suffix or did_suffix.startswith(base) or base.startswith(did_suffix[:16])

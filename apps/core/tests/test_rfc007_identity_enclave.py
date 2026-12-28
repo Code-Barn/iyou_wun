@@ -401,6 +401,6 @@ class TrustLensAndBridgeRFC007ContractTests(TestCase):
         self.assertNotIn("sessionStorage", code_only)
 
     def test_bridge_client_syncs_l1_and_l2_plus_sovereign_personas_never_l0(self):
-        src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
-        self.assertIn("profLevel >= 1", src)
-        self.assertIn("isSessionMatch", src)
+        ext_src = (settings.BASE_DIR / "static" / "js" / "wun_bridge_ext.js").read_text()
+        self.assertIn("profLevel >= 1", ext_src)
+        self.assertIn("isSessionMatch", ext_src)

@@ -1008,7 +1008,8 @@ class PersonaSessionSwitchTest(TestCase):
         self.assertEqual(data["did"], did2)
         self.assertEqual(data["persona_name"], "Burner Runner")
         self.assertEqual(data["level"], 2)
-        self.assertTrue(data["handle"])
+        # Unclaimed persona: never leak local <slug>_<8hex> placeholder in API payload
+        self.assertEqual(data["handle"], "")
 
         # Session was flushed: stale keys are gone and session key rotated.
         self.assertNotEqual(self.client.session.session_key, old_session_key)
@@ -1023,10 +1024,12 @@ class PersonaSessionSwitchTest(TestCase):
         self.assertNotEqual(deck2.handle, "alice_sov")
 
         # Subsequent requests run as the new persona.
-        dash = self.client.get(reverse("dashboard"))
+        with patch("apps.core.identity.hydrate_deck_from_link", return_value=None):
+            dash = self.client.get(reverse("dashboard"))
         self.assertEqual(dash.status_code, 200)
         self.assertContains(dash, did2)
         self.assertNotContains(dash, did1)
+        self.assertNotContains(dash, f"@{deck2.handle}")
 
         # Switching back with a signed proof restores the original deck untouched.
         resp_back = self._perform_signed_persona_switch(
@@ -1510,10 +1513,10 @@ class BackupGraphTest(TestCase):
         ingest = pool.split("ingestNip65Tags = function", 1)[-1]
         self.assertIn("enabled: false", ingest)
 
-        bridge = (js_dir / "bridge_client.js").read_text()
-        self.assertIn("getEffectivePubkey = async function (options)", bridge)
-        self.assertIn("opts.silent === true", bridge)
-        self.assertIn("window.IS_AUTHENTICATED", bridge)
+        bridge_ext = (js_dir / "wun_bridge_ext.js").read_text()
+        self.assertIn("getEffectivePubkey = async function (options)", bridge_ext)
+        self.assertIn("opts.silent === true", bridge_ext)
+        self.assertIn("window.IS_AUTHENTICATED", bridge_ext)
 
         toast = (js_dir / "toast_manager.js").read_text()
         self.assertIn("dataset.toastMessage", toast)
@@ -4438,24 +4441,26 @@ class Secp256k1PubkeyIngestionTests(TestCase):
         self.assertEqual(deck.nostr_pubkey, deck_pk)
 
     def test_bridge_client_persists_synced_pubkey_and_syncs_to_server(self):
-        src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
-        self.assertIn("profile_sync", src)
-        self.assertIn('localStorage.setItem("nostr_pubkey_hex"', src)
-        self.assertIn("syncKeysToServer", src)
-        self.assertIn("/api/auth/sync-keys/", src)
-        self.assertIn("nostr_pubkey_hex", src)
+        bridge_src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
+        ext_src = (settings.BASE_DIR / "static" / "js" / "wun_bridge_ext.js").read_text()
+        self.assertIn("profile_sync", bridge_src)
+        self.assertIn('localStorage.setItem("nostr_pubkey_hex"', ext_src)
+        self.assertIn("syncKeysToServer", ext_src)
+        self.assertIn("/api/auth/sync-keys/", ext_src)
+        self.assertIn("nostr_pubkey_hex", ext_src)
 
     def test_bridge_client_protocol_aware_url_and_sign_timeout(self):
         src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
         # Protocol-aware WSS bridge endpoint: secure WSS over HTTPS, loopback ws on dev.
         self.assertIn("wss://home.iyou.me:9001/", src)
         self.assertIn("ws://127.0.0.1:9001/", src)
-        self.assertIn("BRIDGE_URL", src)
-        # Signature handshake ceiling raised to 15s so the enclave can prompt.
-        self.assertIn("SIGN_TIMEOUT_MS = 15000", src)
+        self.assertIn("getBridgeUrl", src)
+        # Canonical event/ballot signature timeouts.
+        self.assertIn("SIGN_EVENT_TIMEOUT_MS", src)
+        self.assertIn("OMNI_SIGN_TIMEOUT_MS = 60000", src)
 
     def test_bridge_client_pending_key_sync_resilience(self):
-        src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
+        src = (settings.BASE_DIR / "static" / "js" / "wun_bridge_ext.js").read_text()
         # A 401 from sync-keys parks the key for a post-login re-push.
         self.assertIn("window.pendingKeySync = nostrPubkeyHex", src)
         self.assertIn("flushPendingKeySync", src)
@@ -4480,14 +4485,15 @@ class Secp256k1PubkeyIngestionTests(TestCase):
         self.assertContains(response, 'id="btn-publish-note"')
 
     def test_rfc006_bridge_client_set_profile_metadata_contract(self):
-        """RFC-006: bridge_client.js exposes setProfileMetadata and emits meshProfileSync."""
-        src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
-        self.assertIn("TauriBridgeClient.prototype.setProfileMetadata", src)
-        self.assertIn('"SET_PROFILE_METADATA"', src)
-        self.assertIn('replace(/^@/, "")', src)
-        self.assertIn("Enclave bridge is offline, skipping SET_PROFILE_METADATA", src)
-        self.assertIn('"meshProfileSync"', src)
-        self.assertIn('window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: message.profile }))', src)
+        """RFC-006: wun_bridge_ext.js exposes setProfileMetadata and canonical bridge_client.js emits meshProfileSync."""
+        ext_src = (settings.BASE_DIR / "static" / "js" / "wun_bridge_ext.js").read_text()
+        bridge_src = (settings.BASE_DIR / "static" / "js" / "bridge_client.js").read_text()
+        self.assertIn("Proto.setProfileMetadata", ext_src)
+        self.assertIn('"SET_PROFILE_METADATA"', ext_src)
+        self.assertIn('replace(/^@/, "")', ext_src)
+        self.assertIn("Enclave bridge is offline, skipping SET_PROFILE_METADATA", ext_src)
+        self.assertIn('"meshProfileSync"', bridge_src)
+        self.assertIn('window.dispatchEvent(new CustomEvent("meshProfileSync", { detail: prof }))', bridge_src)
 
     def test_rfc006_legacy_link_deck_manager_retired_in_favor_of_iyou_link_iframe(self):
         """Option A: legacy local link_deck_manager.js & _deck_manager.html are retired; dashboard embeds iyou_link."""

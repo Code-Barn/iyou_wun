@@ -67,7 +67,7 @@ def make_user_with_deck(username, handle, display_name="", nostr_pubkey=""):
 class ResolveAuthorIdentityTests(TestCase):
     def test_blank_display_name_falls_back_to_handle(self):
         _, deck = make_user_with_deck(
-            DID_DERIVED_DID, "primary_identity_9e7db757", display_name="", nostr_pubkey=ENCLAVE_PUBKEY
+            DID_DERIVED_DID, "zork_primary", display_name="", nostr_pubkey=ENCLAVE_PUBKEY
         )
 
         identity = resolve_author_identity(ENCLAVE_PUBKEY)
@@ -75,20 +75,20 @@ class ResolveAuthorIdentityTests(TestCase):
         # Mirrors ProfileView's `display_name or handle` name resolution
         # (apps/core/views.py) so a card and a profile agree.
         self.assertEqual(identity["display_name"], deck.handle)
-        self.assertEqual(identity["display_name"], "primary_identity_9e7db757")
-        self.assertEqual(identity["handle"], "primary_identity_9e7db757")
+        self.assertEqual(identity["display_name"], "zork_primary")
+        self.assertEqual(identity["handle"], "zork_primary")
         self.assertEqual(identity["did"], DID_DERIVED_DID)
 
     def test_explicit_display_name_wins_over_handle(self):
         _, deck = make_user_with_deck(
-            DID_DERIVED_DID, "primary_identity_9e7db757", display_name="Zork", nostr_pubkey=ENCLAVE_PUBKEY
+            DID_DERIVED_DID, "zork_primary", display_name="Zork", nostr_pubkey=ENCLAVE_PUBKEY
         )
 
         identity = resolve_author_identity(ENCLAVE_PUBKEY)
 
         self.assertEqual(identity["display_name"], "Zork")
         self.assertEqual(identity["display_name"], deck.display_name)
-        self.assertEqual(identity["handle"], "primary_identity_9e7db757")
+        self.assertEqual(identity["handle"], "zork_primary")
 
     def test_ed25519_did_bytes_never_resolve_as_nostr_pubkey(self):
         """RFC-007 §2.2: Ed25519 did:key bytes must never alias a Nostr deck."""
@@ -141,13 +141,13 @@ class DecorateAuthorIdentityTests(TestCase):
         }
 
     def test_note_signed_by_secp256k1_key_renders_handle_not_npub(self):
-        make_user_with_deck(DID_DERIVED_DID, "primary_identity_9e7db757", nostr_pubkey=ENCLAVE_PUBKEY)
+        make_user_with_deck(DID_DERIVED_DID, "zork_primary", nostr_pubkey=ENCLAVE_PUBKEY)
 
         note = decorate_author_identity(self._note(ENCLAVE_PUBKEY))
 
-        self.assertEqual(note["author_display_name"], "primary_identity_9e7db757")
-        self.assertEqual(note["author_handle"], "primary_identity_9e7db757")
-        self.assertEqual(note["author_url"], "/@primary_identity_9e7db757")
+        self.assertEqual(note["author_display_name"], "zork_primary")
+        self.assertEqual(note["author_handle"], "zork_primary")
+        self.assertEqual(note["author_url"], "/@zork_primary")
         self.assertNotIn("npub1", note["author_display_name"])
 
     def test_unknown_author_falls_back_to_canonical_short_npub(self):
